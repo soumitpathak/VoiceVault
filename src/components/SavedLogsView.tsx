@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react';
-import { ArrowUpRight, ClipboardCopy, Search, Trash2 } from 'lucide-react';
+import { ArrowUpRight, ClipboardCopy, ExternalLink, Search, Trash2 } from 'lucide-react';
+import { CLINIC_ROLES, FIELD_ROLES } from '../data/seedData';
 import { ClinicFields, FieldOpsFields, VoiceLog, WorkspaceMode } from '../types/voicevault';
 
 interface SavedLogsViewProps {
+  activeMode: WorkspaceMode;
   logs: VoiceLog[];
   onLoadIntoWorkspace: (log: VoiceLog) => void;
   onDeleteLog: (logId: string) => Promise<void>;
@@ -11,20 +13,24 @@ interface SavedLogsViewProps {
 }
 
 export function SavedLogsView({
+  activeMode,
   logs,
   onLoadIntoWorkspace,
   onDeleteLog,
   onGoToWorkspace,
   onToast,
 }: SavedLogsViewProps) {
-  const [modeFilter, setModeFilter] = useState<'all' | WorkspaceMode>('all');
+  const isClinic = activeMode === 'clinic';
+  const roles = isClinic ? CLINIC_ROLES : FIELD_ROLES;
+
+  const [roleFilter, setRoleFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const filteredLogs = useMemo(() => {
     const q = search.trim().toLowerCase();
     return logs.filter((log) => {
-      if (modeFilter !== 'all' && log.mode !== modeFilter) return false;
+      if (roleFilter !== 'all' && log.role !== roleFilter) return false;
       if (!q) return true;
       return (
         log.rawTranscript.toLowerCase().includes(q) ||
@@ -33,7 +39,7 @@ export function SavedLogsView({
         log.role.toLowerCase().includes(q)
       );
     });
-  }, [logs, modeFilter, search]);
+  }, [logs, roleFilter, search]);
 
   const activeLog = useMemo(() => {
     if (filteredLogs.length === 0) return null;
@@ -51,25 +57,32 @@ export function SavedLogsView({
 
   return (
     <div className="space-y-6">
-      {/* Filter Bar */}
+      {/* Role Seat Filter Bar */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg">
-          {(['all', 'clinic', 'field'] as const).map((m) => (
+        <div className="inline-flex flex-wrap items-center p-1 bg-slate-100 rounded-lg">
+          <button
+            type="button"
+            onClick={() => setRoleFilter('all')}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              roleFilter === 'all'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            All Seats ({logs.length})
+          </button>
+          {roles.map((r) => (
             <button
-              key={m}
+              key={r}
               type="button"
-              onClick={() => setModeFilter(m)}
+              onClick={() => setRoleFilter(r)}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                modeFilter === m
+                roleFilter === r
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {m === 'all'
-                ? `All Logs (${logs.length})`
-                : m === 'clinic'
-                  ? 'Clinic Notes'
-                  : 'Field Ops Logs'}
+              {r}
             </button>
           ))}
         </div>
@@ -80,7 +93,11 @@ export function SavedLogsView({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search saved transcripts or summaries..."
+            placeholder={
+              isClinic
+                ? 'Search consultations, meds, symptoms...'
+                : 'Search bays, SKUs, hazards, delays...'
+            }
             className="pl-8 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400 w-64"
           />
         </div>
@@ -89,12 +106,16 @@ export function SavedLogsView({
       {filteredLogs.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-12 text-center">
           <h3 className="font-display text-base font-semibold text-slate-900">
-            {logs.length === 0 ? 'No saved logs yet' : 'No logs match your filter'}
+            {logs.length === 0
+              ? `No saved ${isClinic ? 'clinic consultations' : 'warehouse shift logs'} yet`
+              : 'No logs match your filter'}
           </h3>
           <p className="mt-1.5 text-sm text-slate-500 max-w-md mx-auto">
             {logs.length === 0
-              ? 'Capture your first consultation or warehouse inspection by voice to build your private searchable archive.'
-              : 'Try clearing your search query or switching workspace modes.'}
+              ? `Capture your first ${
+                  isClinic ? 'patient consultation' : 'floor walkthrough'
+                } by voice to build your searchable portal archive.`
+              : 'Try clearing your search query or selecting All Seats.'}
           </p>
           <button
             type="button"
@@ -110,10 +131,9 @@ export function SavedLogsView({
           <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden">
             {filteredLogs.map((log) => {
               const isSelected = activeLog?.id === log.id;
-              const headline =
-                log.mode === 'clinic'
-                  ? (log.fields as ClinicFields).chiefComplaint || log.rawTranscript
-                  : (log.fields as FieldOpsFields).zoneFacility || log.rawTranscript;
+              const headline = isClinic
+                ? (log.fields as ClinicFields).chiefComplaint || log.rawTranscript
+                : (log.fields as FieldOpsFields).zoneFacility || log.rawTranscript;
 
               return (
                 <button
@@ -127,12 +147,10 @@ export function SavedLogsView({
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span
                       className={
-                        log.mode === 'clinic'
-                          ? 'text-teal-700 font-medium'
-                          : 'text-amber-700 font-medium'
+                        isClinic ? 'text-teal-700 font-medium' : 'text-amber-700 font-medium'
                       }
                     >
-                      {log.mode === 'clinic' ? 'Clinic' : 'Field Ops'} · {log.role}
+                      {log.role}
                     </span>
                     <span className="font-mono text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
                       {log.createdAt
@@ -163,17 +181,17 @@ export function SavedLogsView({
               <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100">
                 <div>
                   <p className="text-xs text-slate-500 font-mono tabular-nums">
-                    {activeLog.mode === 'clinic' ? 'Outpatient Clinic' : 'Warehouse & Field Ops'} ·{' '}
-                    {activeLog.role} · {activeLog.wordCount} words · {activeLog.matchedTermsCount} matches
+                    {activeLog.role} · {activeLog.wordCount} words · {activeLog.matchedTermsCount}{' '}
+                    matches
                   </p>
                   <h3 className="mt-1 font-display text-lg font-semibold text-slate-900">
-                    {activeLog.mode === 'clinic'
+                    {isClinic
                       ? (activeLog.fields as ClinicFields).chiefComplaint || 'Consultation Record'
                       : (activeLog.fields as FieldOpsFields).zoneFacility || 'Field Inspection Record'}
                   </h3>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => copySummary(activeLog.summaryText)}
@@ -182,6 +200,15 @@ export function SavedLogsView({
                     <ClipboardCopy className="w-3.5 h-3.5" />
                     Copy Summary
                   </button>
+                  <a
+                    href={`https://wa.me/?text=${encodeURIComponent(activeLog.summaryText)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    WhatsApp
+                  </a>
                   <button
                     type="button"
                     onClick={() => onLoadIntoWorkspace(activeLog)}
@@ -206,7 +233,7 @@ export function SavedLogsView({
 
               {/* Structured Fields Grid */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {activeLog.mode === 'clinic' ? (
+                {isClinic ? (
                   <>
                     <DetailBlock
                       label="Chief Complaint"
@@ -271,9 +298,7 @@ export function SavedLogsView({
                 </div>
                 <div>
                   <p className="text-xs font-medium text-slate-500">
-                    {activeLog.mode === 'clinic'
-                      ? 'Patient WhatsApp Summary'
-                      : 'Shift Handover Note'}
+                    {isClinic ? 'Patient WhatsApp Summary' : 'Shift Handover Note'}
                   </p>
                   <pre className="mt-1 text-xs font-mono text-slate-800 whitespace-pre-wrap leading-relaxed bg-slate-50 p-3.5 rounded-lg border border-slate-200">
                     {activeLog.summaryText}

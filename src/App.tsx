@@ -1,17 +1,20 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
+  ArrowLeftRight,
   BookOpen,
+  Building2,
   FileText,
   LogOut,
   Menu,
   Mic,
+  Stethoscope,
   Users,
   X,
 } from 'lucide-react';
 import { DictionaryManager } from './components/DictionaryManager';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { LoginHomePage } from './components/LoginHomePage';
+import { LoginHomePage, PENDING_PORTAL_KEY } from './components/LoginHomePage';
 import { SavedLogsView } from './components/SavedLogsView';
 import { TeamImpactView } from './components/TeamImpactView';
 import { VoiceWorkspace } from './components/VoiceWorkspace';
@@ -49,13 +52,28 @@ interface ToastState {
   variant: 'success' | 'error' | 'info';
 }
 
+function readPendingPortal(): { mode: WorkspaceMode; role: string } | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_PORTAL_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(PENDING_PORTAL_KEY);
+    const parsed = JSON.parse(raw);
+    if ((parsed?.mode === 'clinic' || parsed?.mode === 'field') && typeof parsed?.role === 'string') {
+      return { mode: parsed.mode, role: parsed.role };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function AuthenticatedWorkspace({ user }: { user: User }) {
   const [section, setSection] = useState<AppSection>('workspace');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [terms, setTerms] = useState<DictionaryTerm[]>([]);
-  const [snippets, setSnippets] = useState<TeamSnippet[]>([]);
-  const [logs, setLogs] = useState<VoiceLog[]>([]);
+  const [allTerms, setAllTerms] = useState<DictionaryTerm[]>([]);
+  const [allSnippets, setAllSnippets] = useState<TeamSnippet[]>([]);
+  const [allLogs, setAllLogs] = useState<VoiceLog[]>([]);
   const [isInitializing, setIsInitializing] = useState(true);
   const [initError, setInitError] = useState<Error | null>(null);
 
@@ -75,7 +93,6 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
     []
   );
 
-  // Surface Firestore errors cleanly to ErrorBoundary if thrown from async subscriptions
   if (initError) {
     throw initError;
   }
@@ -86,10 +103,16 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
 
     async function bootstrap() {
       try {
-        await ensureUserProfileAndSeed(user);
+        const pendingSelection = readPendingPortal();
+        if (pendingSelection) {
+          setMode(pendingSelection.mode);
+          setRole(pendingSelection.role);
+        }
+
+        await ensureUserProfileAndSeed(user, pendingSelection);
         if (!active) return;
 
-        let syncedInitialPrefs = false;
+        let syncedInitialPrefs = Boolean(pendingSelection);
 
         unsubscribers.push(
           subscribeUserProfile(
@@ -107,15 +130,15 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
         );
 
         unsubscribers.push(
-          subscribeDictionary(user.uid, setTerms, (err) => setInitError(err))
+          subscribeDictionary(user.uid, setAllTerms, (err) => setInitError(err))
         );
 
         unsubscribers.push(
-          subscribeSnippets(user.uid, setSnippets, (err) => setInitError(err))
+          subscribeSnippets(user.uid, setAllSnippets, (err) => setInitError(err))
         );
 
         unsubscribers.push(
-          subscribeLogs(user.uid, setLogs, (err) => setInitError(err))
+          subscribeLogs(user.uid, setAllLogs, (err) => setInitError(err))
         );
 
         setIsInitializing(false);
@@ -134,10 +157,38 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
     };
   }, [user]);
 
-  const handleModeChange = async (nextMode: WorkspaceMode) => {
+  // Strict portal isolation: Clinic Portal only sees Clinic data; Warehouse Portal only sees Field Ops data
+  const portalTerms = useMemo(
+    () => allTerms.filter((t) => t.mode === mode),
+    [allTerms, mode]
+  );
+  const portalSnippets = useMemo(
+    () => allSnippets.filter((s) => s.mode === mode),
+    [allSnippets, mode]
+  );
+  const portalLogs = useMemo(
+    () => allLogs.filter((l) => l.mode === mode),
+    [allLogs, mode]
+  );
+
+  const portalWordsCount = useMemo(
+    () => portalLogs.reduce((acc, l) => acc + l.wordCount, 0),
+    [portalLogs]
+  );
+
+  const handleSwitchPortal = async () => {
+    const nextMode: WorkspaceMode = mode === 'clinic' ? 'field' : 'clinic';
     const nextRole = nextMode === 'clinic' ? CLINIC_ROLES[0] : FIELD_ROLES[0];
     setMode(nextMode);
     setRole(nextRole);
+    setSection('workspace');
+    setMobileNavOpen(false);
+    showToast(
+      nextMode === 'clinic'
+        ? 'Switched to Outpatient Clinic Portal.'
+        : 'Switched to Warehouse & Field Ops Portal.',
+      'info'
+    );
     try {
       await updateUserPreferences(user.uid, {
         preferredMode: nextMode,
@@ -158,7 +209,6 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
   };
 
   const handleLoadIntoWorkspace = (log: VoiceLog) => {
-    setMode(log.mode);
     setRole(log.role);
     setLoadedDraft(log);
     setSection('workspace');
@@ -169,21 +219,32 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
     await signOut(auth);
   };
 
-  const authorName = profile?.displayName || user.displayName || user.email?.split('@')[0] || 'Team Member';
+  const authorName =
+    profile?.displayName || user.displayName || user.email?.split('@')[0] || 'Team Member';
   const isClinic = mode === 'clinic';
 
   const navItems: Array<{ id: AppSection; label: string; icon: typeof Mic; count?: number }> = [
-    { id: 'workspace', label: 'Voice Workspace', icon: Mic },
-    { id: 'dictionary', label: 'Team Dictionary', icon: BookOpen, count: terms.length + snippets.length },
-    { id: 'logs', label: 'Saved Logs', icon: FileText, count: logs.length },
-    { id: 'team', label: 'Team & Impact', icon: Users },
+    { id: 'workspace', label: 'Voice Capture', icon: Mic },
+    {
+      id: 'dictionary',
+      label: isClinic ? 'Clinic Dictionary' : 'Ops Dictionary',
+      icon: BookOpen,
+      count: portalTerms.length + portalSnippets.length,
+    },
+    {
+      id: 'logs',
+      label: isClinic ? 'Consult Logs' : 'Shift Logs',
+      icon: FileText,
+      count: portalLogs.length,
+    },
+    { id: 'team', label: 'Team Seats', icon: Users },
   ];
 
   const sectionTitles: Record<AppSection, string> = {
-    workspace: isClinic ? 'Outpatient Clinic Workspace' : 'Warehouse & Field Ops Workspace',
-    dictionary: 'Shared Team Dictionary & Snippets',
-    logs: 'Saved Consultation & Shift Logs',
-    team: 'Personal Activity & Team Seats',
+    workspace: isClinic ? 'Outpatient Voice Capture' : 'Floor Walkthrough Capture',
+    dictionary: isClinic ? 'Shared Clinic Dictionary & Snippets' : 'Shared Operations Dictionary & Checklists',
+    logs: isClinic ? 'Saved Clinic Consultations' : 'Saved Warehouse & Shift Logs',
+    team: isClinic ? 'Clinic Team Seats & Impact' : 'Operations Team Seats & Impact',
   };
 
   const initials = authorName
@@ -195,7 +256,7 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
-      {/* Desktop Sidebar (260px) */}
+      {/* Desktop Sidebar (260px) — Portal Branded */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 bg-white border-r border-slate-200">
         <div className="h-16 px-5 flex items-center gap-2.5 border-b border-slate-200">
           <span
@@ -203,11 +264,16 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
               isClinic ? 'bg-teal-700' : 'bg-amber-600'
             }`}
           >
-            <Mic className="w-4 h-4" />
+            {isClinic ? <Stethoscope className="w-4 h-4" /> : <Building2 className="w-4 h-4" />}
           </span>
-          <span className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
-            VoiceVault Bharat
-          </span>
+          <div className="min-w-0">
+            <p className="font-display text-sm font-bold tracking-tight text-slate-900 truncate">
+              {isClinic ? 'VoiceVault Clinic' : 'VoiceVault Field Ops'}
+            </p>
+            <p className="text-[11px] text-slate-500 truncate">
+              {isClinic ? 'Outpatient Portal' : 'Warehouse & Logistics'}
+            </p>
+          </div>
         </div>
 
         <nav className="flex-1 px-3 py-5 space-y-1">
@@ -239,9 +305,9 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
           })}
         </nav>
 
-        {/* Signed-in User Profile Card in Sidebar Footer */}
-        <div className="p-4 border-t border-slate-200 space-y-3">
-          <div className="flex items-center gap-3 min-w-0">
+        {/* Signed-in User Profile + Workspace Portal Switcher in Sidebar Footer */}
+        <div className="p-4 border-t border-slate-200 space-y-2.5">
+          <div className="flex items-center gap-3 min-w-0 pb-1">
             {user.photoURL ? (
               <img
                 src={user.photoURL}
@@ -259,6 +325,18 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
               <p className="text-xs text-slate-500 truncate">{role}</p>
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={handleSwitchPortal}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">
+              {isClinic ? 'Switch to Warehouse Portal' : 'Switch to Clinic Portal'}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={handleSignOut}
@@ -279,8 +357,8 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
           />
           <div className="relative w-72 max-w-[82vw] bg-white h-full flex flex-col border-r border-slate-200">
             <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200">
-              <span className="font-display text-base font-bold text-slate-900">
-                VoiceVault Bharat
+              <span className="font-display text-sm font-bold text-slate-900">
+                {isClinic ? 'VoiceVault Clinic' : 'VoiceVault Field Ops'}
               </span>
               <button
                 type="button"
@@ -320,13 +398,23 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
                 );
               })}
             </nav>
-            <div className="p-4 border-t border-slate-200">
-              <p className="text-sm font-medium text-slate-900 truncate">{authorName}</p>
-              <p className="text-xs text-slate-500 truncate">{user.email}</p>
+            <div className="p-4 border-t border-slate-200 space-y-2.5">
+              <div>
+                <p className="text-sm font-medium text-slate-900 truncate">{authorName}</p>
+                <p className="text-xs text-slate-500 truncate">{role}</p>
+              </div>
+              <button
+                type="button"
+                onClick={handleSwitchPortal}
+                className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                {isClinic ? 'Switch to Warehouse Portal' : 'Switch to Clinic Portal'}
+              </button>
               <button
                 type="button"
                 onClick={handleSignOut}
-                className="mt-3 w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg"
+                className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 Sign out
@@ -351,7 +439,7 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
               <span className="text-slate-400 hidden sm:inline whitespace-nowrap">
-                {authorName}
+                {isClinic ? 'Clinic Portal' : 'Warehouse Portal'}
               </span>
               <span className="text-slate-300 hidden sm:inline" aria-hidden="true">
                 /
@@ -364,7 +452,7 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
 
           <div className="flex items-center gap-4 shrink-0">
             <span className="hidden md:inline font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">
-              {(profile?.totalWordsLogged ?? 0).toLocaleString('en-IN')} words · {logs.length} logs
+              {portalWordsCount.toLocaleString('en-IN')} words · {portalLogs.length} logs
             </span>
             {section !== 'workspace' && (
               <button
@@ -395,13 +483,15 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
                   mode={mode}
                   role={role}
                   authorName={authorName}
-                  terms={terms}
-                  snippets={snippets}
-                  recentLogs={logs}
+                  terms={portalTerms}
+                  snippets={portalSnippets}
+                  recentLogs={portalLogs}
                   loadedDraft={loadedDraft}
                   onConsumeLoadedDraft={() => setLoadedDraft(null)}
-                  onModeChange={handleModeChange}
                   onRoleChange={handleRoleChange}
+                  onQuickAddTerm={async (input) => {
+                    await addDictionaryTerm(user.uid, input);
+                  }}
                   onSaveLog={async (payload) => {
                     await saveVoiceLog(user.uid, payload);
                   }}
@@ -414,8 +504,8 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
               {section === 'dictionary' && (
                 <DictionaryManager
                   activeMode={mode}
-                  terms={terms}
-                  snippets={snippets}
+                  terms={portalTerms}
+                  snippets={portalSnippets}
                   onAddTerm={async (input) => {
                     await addDictionaryTerm(user.uid, input);
                   }}
@@ -437,8 +527,8 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
                   onRestoreDefaults={async () => {
                     await restoreDefaultDictionaryAndSnippets(
                       user.uid,
-                      new Set(terms.map((t) => t.id)),
-                      new Set(snippets.map((s) => s.id))
+                      new Set(allTerms.map((t) => t.id)),
+                      new Set(allSnippets.map((s) => s.id))
                     );
                   }}
                   onToast={showToast}
@@ -447,7 +537,8 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
 
               {section === 'logs' && (
                 <SavedLogsView
-                  logs={logs}
+                  activeMode={mode}
+                  logs={portalLogs}
                   onLoadIntoWorkspace={handleLoadIntoWorkspace}
                   onDeleteLog={async (id) => {
                     await deleteVoiceLog(user.uid, id);
@@ -459,10 +550,17 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
 
               {section === 'team' && (
                 <TeamImpactView
+                  activeMode={mode}
+                  activeRole={role}
                   profile={profile}
-                  logs={logs}
-                  dictionaryCount={terms.length}
-                  snippetsCount={snippets.length}
+                  logs={portalLogs}
+                  dictionaryCount={portalTerms.length}
+                  snippetsCount={portalSnippets.length}
+                  onSelectSeat={(nextRole) => {
+                    handleRoleChange(nextRole);
+                    setSection('workspace');
+                    showToast(`Switched active seat to ${nextRole}.`, 'info');
+                  }}
                 />
               )}
             </>

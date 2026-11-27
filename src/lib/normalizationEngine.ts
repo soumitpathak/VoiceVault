@@ -58,7 +58,7 @@ export function normalizeTranscript(
     }
   }
 
-  // Sort longest phrases first so "tez bukhar" matches before "bukhar"
+  // Longest phrases first so "tez bukhar" matches before "bukhar"
   rules.sort((a, b) => b.phrase.length - a.phrase.length);
 
   if (rules.length === 0) {
@@ -138,11 +138,59 @@ export function createEmptyFields(mode: WorkspaceMode): StructuredFields {
   };
 }
 
-function splitClauses(text: string): string[] {
-  return text
-    .split(/(?<=[.!?])\s+|\s*;\s*|\n+/)
+/**
+ * Splits both punctuated text AND unpunctuated continuous Web Speech API run-on
+ * speech into clean semantic clauses using natural spoken transition cues.
+ */
+function segmentSpokenClauses(text: string, mode: WorkspaceMode): string[] {
+  // First split on explicit punctuation or newlines
+  const roughParts = text
+    .split(/(?<=[.!?])\s+|\s*;\s*|\n+|\s+—\s+|\s+-\s+/)
     .map((s) => s.trim())
     .filter(Boolean);
+
+  // Spoken boundary cues where speakers naturally move to the next clinical/ops topic without pausing for punctuation
+  const boundaryRegex =
+    mode === 'clinic'
+      ? /\s+(?=(?:vitals\b|temp\b|temperature\b|bp\b|spo2\b|start\b|started\b|prescribe\b|give\b|order\b|ordered\b|check\b|advise\b|advised\b|apply\b|referred\b|follow[\s-]up\b|also\b|and\s+(?:start|started|order|ordered|prescribe|advise|advised|apply|referred|give)\b))/gi
+      : /\s+(?=(?:walkthrough\b|completed\b|also\b|temperature\b|temp\b|forklift\b|mark\s+as\b|trigger\b|dispatch\b|ready\s+for\b|zero\s+damaged\b|stock\s+shortage\b|add\s+to\b|and\s+(?:mark|trigger|dispatch|report|log)\b))/gi;
+
+  const clauses: string[] = [];
+
+  for (const part of roughParts) {
+    // Also break on commas when clauses are long (> 60 chars)
+    const commaParts =
+      part.length > 60
+        ? part.split(/,\s+(?=[a-zA-Z0-9])/).map((p) => p.trim()).filter(Boolean)
+        : [part];
+
+    for (const cp of commaParts) {
+      const subParts = cp
+        .split(boundaryRegex)
+        .map((s) => s.replace(/^(?:and|also)\s+/i, '').trim())
+        .filter(Boolean);
+      clauses.push(...subParts);
+    }
+  }
+
+  return clauses;
+}
+
+function cleanJoin(items: string[], separator = ' · '): string {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const raw of items) {
+    const trimmed = raw.trim().replace(/^[,.;:\-\s]+|[,;\s]+$/g, '');
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    // Skip if already fully contained in a longer accepted item
+    const alreadyCovered = unique.some((u) => u.toLowerCase().includes(key));
+    if (alreadyCovered) continue;
+    seen.add(key);
+    unique.push(trimmed);
+  }
+  return unique.join(separator);
 }
 
 export function parseStructuredFieldsLocal(
@@ -152,7 +200,16 @@ export function parseStructuredFieldsLocal(
   role: string,
   authorName: string
 ): { fields: StructuredFields; summaryText: string } {
-  const clauses = splitClauses(normalizedText);
+  const snippetTexts = matches.filter((m) => m.kind === 'snippet').map((m) => m.canonical);
+
+  // Strip expanded multi-sentence snippets temporarily when segmenting clauses so snippet text
+  // doesn't bleed into unrelated clinical/equipment buckets
+  let workingText = normalizedText;
+  for (const snip of snippetTexts) {
+    workingText = workingText.replace(snip, ' ').replace(/\s{2,}/g, ' ').trim();
+  }
+
+  const clauses = segmentSpokenClauses(workingText, mode);
 
   if (mode === 'clinic') {
     const symptomMatches = matches
@@ -164,9 +221,6 @@ export function parseStructuredFieldsLocal(
     const diagMatches = matches
       .filter((m) => m.category === 'Diagnosis')
       .map((m) => m.canonical);
-    const snippetMatches = matches
-      .filter((m) => m.kind === 'snippet')
-      .map((m) => m.canonical);
 
     const complaintClauses: string[] = [];
     const symptomClauses: string[] = [];
@@ -177,78 +231,82 @@ export function parseStructuredFieldsLocal(
     for (const clause of clauses) {
       const lower = clause.toLowerCase();
 
-      if (
-        /\b(start|started|prescribe|rx|tablet|mg|twice daily|once daily|od|bd|tds|after food|before breakfast|before meals|paracetamol|pantoprazole|syrup|capsule)\b/.test(
+      // Priority classification so run-on speech routes each clause cleanly to its best home
+      const isRx =
+        /\b(start|started|prescribe|prescribed|rx|tablet|mg|twice daily|once daily|od\b|bd\b|tds\b|after food|before breakfast|before meals|paracetamol|pantoprazole|syrup|capsule|dolo|azithromycin|amoxicillin)\b/.test(
           lower
-        )
-      ) {
+        ) || medMatches.some((med) => lower.includes(med.toLowerCase()));
+
+      const isLab =
+        /\b(order|ordered|lab|test|antigen|blood count|cbc|xray|x-ray|scan|ecg|urine|culture|panel|thyroid|hba1c|lipid)\b/.test(
+          lower
+        );
+
+      const isFollowUp =
+        /\b(follow[\s-]up|advice|advised|hydration|diet|rest|review|refer|referred|ors|sponging|avoid|apply|protocol)\b/.test(
+          lower
+        );
+
+      const isVitalOrSymptom =
+        /\b(vitals|temp|temperature|bp\b|spo2|pulse|fever|pain|ache|throat|acidity|cough|cold|vomit|nausea|headache|dizziness|weakness|no fever)\b/.test(
+          lower
+        ) || symptomMatches.some((s) => lower.includes(s.toLowerCase()));
+
+      const isComplaintLead = /\b(patient|complaining|walk-in|presenting|came with|c\/o|since)\b/.test(
+        lower
+      );
+
+      if (isRx && !isComplaintLead) {
         rxClauses.push(clause);
-      }
-
-      if (
-        /\b(order|lab|test|antigen|blood count|cbc|xray|x-ray|scan|ecg|urine|culture|panel)\b/.test(
-          lower
-        )
-      ) {
+      } else if (isLab && !isComplaintLead) {
         labClauses.push(clause);
-      }
-
-      if (
-        /\b(follow-up|follow up|advice|advised|hydration|diet|rest|review|refer|referred|ors|sponging|avoid)\b/.test(
-          lower
-        )
-      ) {
-        followUpClauses.push(clause);
-      }
-
-      if (
-        /\b(complaining|walk-in|presenting|since|fever|pain|ache|throat|acidity|cough|cold|vomit|nausea|headache|vitals|temp|bp|spo2)\b/.test(
-          lower
-        )
-      ) {
+      } else if (isFollowUp && !isComplaintLead && !isRx) {
+        // Ignore stub clauses like "apply for follow-up advice" when a snippet already expanded
+        if (!/^(?:apply\s+)?(?:for\s+)?(?:follow[\s-]up\s+)?advice\.?$/i.test(clause.trim())) {
+          followUpClauses.push(clause);
+        }
+      } else if (isComplaintLead && complaintClauses.length === 0) {
+        complaintClauses.push(clause);
+      } else if (isVitalOrSymptom) {
         if (complaintClauses.length === 0) {
           complaintClauses.push(clause);
         } else {
           symptomClauses.push(clause);
         }
+      } else if (complaintClauses.length === 0) {
+        complaintClauses.push(clause);
+      } else {
+        followUpClauses.push(clause);
       }
     }
 
     const chiefComplaint =
-      complaintClauses[0] ||
+      cleanJoin(complaintClauses, '. ') ||
       (symptomMatches.length > 0
-        ? `Presenting with ${Array.from(new Set(symptomMatches)).join(', ')}`
+        ? `Presenting with ${cleanJoin(symptomMatches, ', ')}`
         : clauses[0] || '');
 
-    const combinedSymptoms = [
-      ...Array.from(new Set(symptomMatches)),
-      ...symptomClauses,
-    ];
-    const symptoms = Array.from(new Set(combinedSymptoms)).join(' · ');
-
+    const symptoms = cleanJoin([...symptomMatches, ...symptomClauses], ' · ');
     const prescriptions =
-      rxClauses.length > 0
-        ? rxClauses.join(' ')
-        : Array.from(new Set(medMatches)).join(', ');
+      cleanJoin(rxClauses, '. ') || cleanJoin(medMatches, ', ');
 
-    const labOrders =
-      labClauses.length > 0
-        ? labClauses.join(' ')
-        : Array.from(
-            new Set(
-              diagMatches.filter((d) => /antigen|blood|count|test|cbc/i.test(d))
-            )
-          ).join(', ');
+    const labCandidates = [
+      ...labClauses,
+      ...diagMatches.filter((d) => /antigen|blood|count|test|cbc|panel|scan/i.test(d)),
+    ];
+    const labOrders = cleanJoin(labCandidates, ', ');
 
-    const followUpSet = new Set<string>([...followUpClauses, ...snippetMatches]);
-    const followUpAdvice = Array.from(followUpSet).join(' ');
+    const followUpAdvice = cleanJoin([...followUpClauses, ...snippetTexts], ' ');
 
     const fields: ClinicFields = {
       chiefComplaint: chiefComplaint.slice(0, 600),
       symptoms: (symptoms || 'Vitals and symptoms reviewed during visit.').slice(0, 800),
       prescriptions: (prescriptions || 'None prescribed').slice(0, 1000),
       labOrders: (labOrders || 'None ordered').slice(0, 600),
-      followUpAdvice: (followUpAdvice || 'Monitor symptoms and follow up if condition persists.').slice(0, 1200),
+      followUpAdvice: (followUpAdvice || 'Monitor symptoms and follow up if condition persists.').slice(
+        0,
+        1200
+      ),
     };
 
     return {
@@ -264,9 +322,6 @@ export function parseStructuredFieldsLocal(
   const skuMatches = matches
     .filter((m) => m.category === 'SKU Format')
     .map((m) => m.canonical);
-  const snippetMatches = matches
-    .filter((m) => m.kind === 'snippet')
-    .map((m) => m.canonical);
 
   const zoneClauses: string[] = [];
   const damageClauses: string[] = [];
@@ -278,50 +333,62 @@ export function parseStructuredFieldsLocal(
   for (const clause of clauses) {
     const lower = clause.toLowerCase();
 
-    if (/\b(bay|zone|cold storage|aisle|dock|hub|depot|warehouse|floor)\b/.test(lower)) {
+    const isSafety = /\b(hazard|leak|spill|unsafe|lockout|fire|injury|obstruction|cones|hydraulic)\b/.test(
+      lower
+    );
+    const isDispatch =
+      /\b(delay|late|dispatch|truck|vehicle|eta|minutes|hours|ready for.*dispatch|inbound|outbound|hub)\b/.test(
+        lower
+      );
+    const isStock =
+      /\b(shortage|variance|manifest|missing|boxes|short|discrepancy|overage|stock)\b/.test(lower);
+    const isDamage = /\b(damaged|torn|broken|crushed|dent|carton|sku|zero damaged)\b/.test(lower);
+    const isEquip =
+      /\b(forklift|temperature|scanner|dock lock|racking|extinguisher|check|normal|degrees|equipment)\b/.test(
+        lower
+      );
+    const isZone = /\b(bay|zone|cold storage|aisle|dock|hub|depot|warehouse|floor)\b/.test(lower);
+
+    if (isZone) {
       zoneClauses.push(clause);
     }
-    if (/\b(damaged|torn|broken|crushed|dent|carton|sku|zero damaged)\b/.test(lower)) {
-      damageClauses.push(clause);
-    }
-    if (/\b(shortage|variance|manifest|missing|boxes|short|discrepancy|overage|stock)\b/.test(lower)) {
-      stockClauses.push(clause);
-    }
-    if (/\b(hazard|leak|spill|unsafe|lockout|fire|injury|obstruction|cones)\b/.test(lower)) {
+
+    if (isSafety) {
       safetyClauses.push(clause);
-    }
-    if (/\b(forklift|temperature|scanner|dock lock|racking|extinguisher|check|normal|degrees|equipment)\b/.test(lower)) {
-      equipClauses.push(clause);
-    }
-    if (/\b(delay|late|dispatch|truck|vehicle|eta|minutes|hours|ready for.*dispatch|inbound|outbound)\b/.test(lower)) {
+    } else if (isDispatch) {
       dispatchClauses.push(clause);
+    } else if (isStock) {
+      stockClauses.push(clause);
+    } else if (isDamage) {
+      damageClauses.push(clause);
+    } else if (isEquip) {
+      equipClauses.push(clause);
     }
   }
 
+  const safetySnippets = snippetTexts.filter((s) => /tagged out|hazard|lockout|safety/i.test(s));
+  const equipSnippets = snippetTexts.filter((s) => /dock|rack|scanner|temperature|aisle/i.test(s));
+
   const zoneFacility =
-    zoneMatches.length > 0
-      ? Array.from(new Set(zoneMatches)).join(' / ')
-      : zoneClauses[0] || 'Main Operations Floor';
+    cleanJoin(zoneMatches, ' / ') ||
+    zoneClauses[0] ||
+    'Main Operations Floor';
 
   const damagedSkus =
-    damageClauses.length > 0
-      ? damageClauses.join(' ')
-      : skuMatches.length > 0
-        ? `Inspect ${Array.from(new Set(skuMatches)).join(', ')}`
-        : 'None reported';
+    cleanJoin(damageClauses, '. ') ||
+    (skuMatches.length > 0 ? `Inspect ${cleanJoin(skuMatches, ', ')}` : 'None reported');
 
   const stockDiscrepancies =
-    stockClauses.length > 0 ? stockClauses.join(' ') : 'No manifest variance reported';
+    cleanJoin(stockClauses, '. ') || 'No manifest variance reported';
 
   const safetyHazards =
-    safetyClauses.length > 0 ? safetyClauses.join(' ') : 'No active safety hazards flagged';
+    cleanJoin([...safetyClauses, ...safetySnippets], ' ') || 'No active safety hazards flagged';
 
-  const equipmentChecks = Array.from(
-    new Set([...equipClauses, ...snippetMatches.filter((s) => /dock|rack|scanner|temperature/i.test(s))])
-  ).join(' ') || 'Standard visual equipment check logged';
+  const equipmentChecks =
+    cleanJoin([...equipClauses, ...equipSnippets], ' ') || 'Standard visual equipment check logged';
 
   const dispatchDelays =
-    dispatchClauses.length > 0 ? dispatchClauses.join(' ') : 'On schedule — no dispatch delays';
+    cleanJoin(dispatchClauses, '. ') || 'On schedule — no dispatch delays';
 
   const fields: FieldOpsFields = {
     zoneFacility: zoneFacility.slice(0, 400),

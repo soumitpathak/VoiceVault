@@ -3,16 +3,26 @@ import {
   BookOpen,
   Check,
   ClipboardCopy,
+  Download,
+  ExternalLink,
   MessageSquareText,
   Mic,
   MicOff,
+  Plus,
   RotateCcw,
   Save,
   Sparkles,
   Square,
   Wand2,
+  X,
 } from 'lucide-react';
-import { CLINIC_ROLES, DEMO_PRESETS, FIELD_ROLES } from '../data/seedData';
+import {
+  CLINIC_CATEGORIES,
+  CLINIC_ROLES,
+  DEMO_PRESETS,
+  FIELD_CATEGORIES,
+  FIELD_ROLES,
+} from '../data/seedData';
 import {
   countWords,
   createEmptyFields,
@@ -23,6 +33,7 @@ import {
 } from '../lib/normalizationEngine';
 import {
   ClinicFields,
+  DictionaryCategory,
   DictionaryTerm,
   FieldOpsFields,
   StructuredFields,
@@ -65,7 +76,21 @@ interface SpeechRecognitionLike {
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
 }
 
-type PipelineStatus = 'Ready' | 'Listening...' | 'Normalizing...' | 'Structuring with Gemini AI...' | 'Structured';
+const SPEECH_LOCALES = [
+  { code: 'en-IN', label: 'English (India / Hinglish)' },
+  { code: 'hi-IN', label: 'Hindi (हिन्दी)' },
+  { code: 'kn-IN', label: 'Kannada (ಕನ್ನಡ)' },
+  { code: 'ta-IN', label: 'Tamil (தமிழ்)' },
+  { code: 'te-IN', label: 'Telugu (తెలుగు)' },
+  { code: 'mr-IN', label: 'Marathi (मराठी)' },
+];
+
+type PipelineStatus =
+  | 'Ready'
+  | 'Listening...'
+  | 'Normalizing...'
+  | 'Structuring with Gemini AI...'
+  | 'Structured';
 
 interface VoiceWorkspaceProps {
   mode: WorkspaceMode;
@@ -76,8 +101,13 @@ interface VoiceWorkspaceProps {
   recentLogs: VoiceLog[];
   loadedDraft: VoiceLog | null;
   onConsumeLoadedDraft: () => void;
-  onModeChange: (mode: WorkspaceMode) => void;
   onRoleChange: (role: string) => void;
+  onQuickAddTerm: (input: {
+    canonical: string;
+    category: DictionaryCategory;
+    mode: WorkspaceMode;
+    aliases: string[];
+  }) => Promise<void>;
   onSaveLog: (payload: {
     mode: WorkspaceMode;
     role: string;
@@ -103,8 +133,8 @@ export function VoiceWorkspace({
   recentLogs,
   loadedDraft,
   onConsumeLoadedDraft,
-  onModeChange,
   onRoleChange,
+  onQuickAddTerm,
   onSaveLog,
   onOpenDictionary,
   onOpenLogs,
@@ -113,7 +143,9 @@ export function VoiceWorkspace({
   const [rawTranscript, setRawTranscript] = useState('');
   const [interimTranscript, setInterimTranscript] = useState('');
   const [isListening, setIsListening] = useState(false);
+  const [speechLocale, setSpeechLocale] = useState('en-IN');
   const [engine, setEngine] = useState<StructuringEngine>('local');
+  const [geminiAvailable, setGeminiAvailable] = useState<boolean | null>(null);
   const [status, setStatus] = useState<PipelineStatus>('Ready');
   const [fields, setFields] = useState<StructuredFields>(() => createEmptyFields(mode));
   const [summaryText, setSummaryText] = useState('');
@@ -124,11 +156,23 @@ export function VoiceWorkspace({
   const [copiedTarget, setCopiedTarget] = useState<'log' | 'summary' | null>(null);
   const [speechSupported, setSpeechSupported] = useState(true);
 
+  // Inline quick-add dictionary state inside Step 2
+  const [showQuickAdd, setShowQuickAdd] = useState(false);
+  const [quickAlias, setQuickAlias] = useState('');
+  const [quickCanonical, setQuickCanonical] = useState('');
+  const [quickCategory, setQuickCategory] = useState<DictionaryCategory>(
+    mode === 'clinic' ? 'Medication' : 'Warehouse Zone'
+  );
+  const [isSavingTerm, setIsSavingTerm] = useState(false);
+
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const holdStartRef = useRef<number | null>(null);
+  const isHoldCaptureRef = useRef<boolean>(false);
 
   const isClinic = mode === 'clinic';
   const roles = isClinic ? CLINIC_ROLES : FIELD_ROLES;
+  const portalCategories = isClinic ? CLINIC_CATEGORIES : FIELD_CATEGORIES;
   const modePresets = useMemo(() => DEMO_PRESETS.filter((p) => p.mode === mode), [mode]);
 
   useEffect(() => {
@@ -139,9 +183,20 @@ export function VoiceWorkspace({
     if (!win.SpeechRecognition && !win.webkitSpeechRecognition) {
       setSpeechSupported(false);
     }
+
+    fetch('/api/health')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && typeof data.geminiConfigured === 'boolean') {
+          setGeminiAvailable(data.geminiConfigured);
+        }
+      })
+      .catch(() => {
+        setGeminiAvailable(false);
+      });
   }, []);
 
-  // Reset structured fields cleanly when switching mode (unless loading a draft)
+  // Reset structured fields cleanly when switching portal
   const prevModeRef = useRef<WorkspaceMode>(mode);
   useEffect(() => {
     if (prevModeRef.current !== mode) {
@@ -153,6 +208,8 @@ export function VoiceWorkspace({
       setSummaryEditedManually(false);
       setAiError(null);
       setStatus('Ready');
+      setShowQuickAdd(false);
+      setQuickCategory(mode === 'clinic' ? 'Medication' : 'Warehouse Zone');
     }
   }, [mode]);
 
@@ -183,7 +240,7 @@ export function VoiceWorkspace({
 
   const wordCount = useMemo(() => countWords(combinedRaw), [combinedRaw]);
 
-  // Automatically run local structuring when transcript or dictionary changes in local mode
+  // Automatically run local structuring when transcript, role, or shared dictionary changes
   useEffect(() => {
     if (!combinedRaw.trim()) {
       setFields(createEmptyFields(mode));
@@ -259,7 +316,8 @@ export function VoiceWorkspace({
         setStatus('Structured');
         onToast('Structured with Gemini AI.', 'success');
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to reach Gemini structuring endpoint.';
+        const msg =
+          err instanceof Error ? err.message : 'Unable to reach Gemini structuring endpoint.';
         setAiError(msg);
         setStatus('Ready');
         onToast(msg, 'error');
@@ -301,7 +359,7 @@ export function VoiceWorkspace({
 
     try {
       const recognition = new SpeechRec();
-      recognition.lang = 'en-IN';
+      recognition.lang = speechLocale;
       recognition.continuous = true;
       recognition.interimResults = true;
 
@@ -322,7 +380,9 @@ export function VoiceWorkspace({
           }
         }
         if (finalChunk.trim()) {
-          setRawTranscript((prev) => (prev ? `${prev.trim()} ${finalChunk.trim()}` : finalChunk.trim()));
+          setRawTranscript((prev) =>
+            prev ? `${prev.trim()} ${finalChunk.trim()}` : finalChunk.trim()
+          );
           setSummaryEditedManually(false);
         }
         setInterimTranscript(interimChunk.trim());
@@ -330,7 +390,10 @@ export function VoiceWorkspace({
 
       recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
         if (event.error === 'not-allowed') {
-          onToast('Microphone permission denied. Allow mic access or paste Wispr Flow dictation.', 'error');
+          onToast(
+            'Microphone permission denied. Allow mic access or paste Wispr Flow dictation.',
+            'error'
+          );
         } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
           onToast(`Microphone error: ${event.error}`, 'error');
         }
@@ -347,9 +410,12 @@ export function VoiceWorkspace({
       recognitionRef.current = recognition;
       recognition.start();
     } catch {
-      onToast('Could not start microphone capture. Try pasting Wispr Flow text or selecting a preset.', 'error');
+      onToast(
+        'Could not start microphone capture. Try pasting Wispr Flow text or selecting a preset.',
+        'error'
+      );
     }
-  }, [onToast]);
+  }, [speechLocale, onToast]);
 
   const toggleListening = useCallback(() => {
     if (isListening) {
@@ -359,7 +425,29 @@ export function VoiceWorkspace({
     }
   }, [isListening, startListening, stopListening]);
 
-  // Cleanup recognition on unmount
+  // Hold-or-Toggle pointer handlers: quick tap toggles, hold (>350ms) acts as push-to-talk
+  const handleMicPointerDown = () => {
+    if (isListening) {
+      holdStartRef.current = null;
+      isHoldCaptureRef.current = false;
+      stopListening();
+      return;
+    }
+    holdStartRef.current = Date.now();
+    isHoldCaptureRef.current = true;
+    startListening();
+  };
+
+  const handleMicPointerUp = () => {
+    if (!isHoldCaptureRef.current || holdStartRef.current === null) return;
+    const heldMs = Date.now() - holdStartRef.current;
+    holdStartRef.current = null;
+    isHoldCaptureRef.current = false;
+    if (heldMs >= 380) {
+      stopListening();
+    }
+  };
+
   useEffect(() => {
     return () => {
       if (recognitionRef.current) {
@@ -412,7 +500,39 @@ export function VoiceWorkspace({
     }
   }, [summaryText, isClinic, onToast]);
 
-  // Keyboard shortcuts: Alt+V (toggle voice), Space when not focused in input (toggle voice), Ctrl/Cmd+Shift+C (copy log)
+  const handleExportJson = () => {
+    if (!combinedRaw.trim()) {
+      onToast('Capture or dictate a note before exporting.', 'info');
+      return;
+    }
+    const payload = {
+      product: 'VoiceVault Bharat',
+      portal: isClinic ? 'Outpatient Clinic' : 'Warehouse & Field Ops',
+      role,
+      author: authorName,
+      timestamp: new Date().toISOString(),
+      wordCount,
+      matchedTermsCount: normalization.matches.length,
+      rawTranscript: combinedRaw.trim(),
+      normalizedTranscript: normalization.normalizedText,
+      structuredFields: fields,
+      summary: summaryText,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `voicevault-${mode}-${Date.now()}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    onToast('Exported JSON record for EHR / WMS import.', 'success');
+  };
+
+  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && e.key.toLowerCase() === 'v') {
@@ -459,7 +579,7 @@ export function VoiceWorkspace({
     if (engine === 'gemini') {
       runGeminiStructuring(presetTranscript);
     } else {
-      onToast('Demo transcript loaded and normalized.', 'info');
+      onToast(`Loaded ${presetRole} sample transcript.`, 'info');
     }
   };
 
@@ -472,6 +592,50 @@ export function VoiceWorkspace({
     setSummaryEditedManually(false);
     setAiError(null);
     setStatus('Ready');
+  };
+
+  const handleOpenQuickAdd = () => {
+    const selected = window.getSelection()?.toString().trim() || '';
+    if (selected && selected.length <= 60) {
+      setQuickAlias(selected.toLowerCase());
+    }
+    setQuickCategory(isClinic ? 'Medication' : 'Warehouse Zone');
+    setShowQuickAdd(true);
+  };
+
+  const handleQuickAddSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const aliasList = quickAlias
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!quickCanonical.trim() || aliasList.length === 0) {
+      onToast('Enter both the spoken phrase and its canonical form.', 'error');
+      return;
+    }
+
+    setIsSavingTerm(true);
+    try {
+      await onQuickAddTerm({
+        canonical: quickCanonical.trim(),
+        category: quickCategory,
+        mode,
+        aliases: aliasList,
+      });
+      setQuickAlias('');
+      setQuickCanonical('');
+      setShowQuickAdd(false);
+      onToast(
+        `Added "${quickCanonical.trim()}" — now live across all ${roles.length} ${
+          isClinic ? 'clinic' : 'warehouse'
+        } seats.`,
+        'success'
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Unable to save term.', 'error');
+    } finally {
+      setIsSavingTerm(false);
+    }
   };
 
   const handleSave = async () => {
@@ -493,11 +657,13 @@ export function VoiceWorkspace({
         summaryText,
       });
       onToast(
-        isClinic ? 'Consultation note saved to your archive.' : 'Field inspection log saved to your archive.',
+        isClinic
+          ? `Saved under ${role} seat in Clinic Log.`
+          : `Saved under ${role} seat in Shift Log.`,
         'success'
       );
     } catch {
-      // Error surfaced via toast or boundary
+      // Handled upstream
     } finally {
       setIsSaving(false);
     }
@@ -511,72 +677,55 @@ export function VoiceWorkspace({
     ? 'bg-teal-50 text-teal-900 border-b border-teal-400'
     : 'bg-amber-50 text-amber-900 border-b border-amber-400';
 
-  const activeModeLogs = useMemo(
-    () => recentLogs.filter((l) => l.mode === mode).slice(0, 3),
-    [recentLogs, mode]
-  );
+  const whatsappHref = summaryText.trim()
+    ? `https://wa.me/?text=${encodeURIComponent(summaryText)}`
+    : undefined;
 
   return (
     <div className="space-y-8">
-      {/* Workspace Toolbar: Mode Switcher, Role Selector, Structuring Engine */}
+      {/* Portal Seat Bar & Structuring Engine */}
       <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
-          {/* Setting Switcher */}
+          <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
+            Active Team Seat
+          </span>
           <div
             role="tablist"
-            aria-label="Workspace setting"
+            aria-label="Active team role seat"
             className="inline-flex items-center p-1 bg-slate-100 rounded-lg"
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'clinic'}
-              onClick={() => onModeChange('clinic')}
-              className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                mode === 'clinic'
-                  ? 'bg-white text-teal-800 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Private Outpatient Clinic
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'field'}
-              onClick={() => onModeChange('field')}
-              className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                mode === 'field'
-                  ? 'bg-white text-amber-800 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Warehouse &amp; Field Ops
-            </button>
-          </div>
-
-          {/* Role Selector */}
-          <div className="flex items-center gap-2">
-            <label htmlFor="role-select" className="text-xs text-slate-500 whitespace-nowrap">
-              Active Role
-            </label>
-            <select
-              id="role-select"
-              value={roles.includes(role as never) ? role : roles[0]}
-              onChange={(e) => onRoleChange(e.target.value)}
-              className="text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-lg px-3 py-2 focus:outline-none focus:border-slate-400 cursor-pointer"
-            >
-              {roles.map((r) => (
-                <option key={r} value={r}>
+            {roles.map((r) => {
+              const active = role === r;
+              return (
+                <button
+                  key={r}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => {
+                    onRoleChange(r);
+                    onToast(`Switched active seat to ${r}. Shared dictionary synced.`, 'info');
+                  }}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? isClinic
+                        ? 'bg-white text-teal-800 shadow-xs'
+                        : 'bg-white text-amber-800 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
                   {r}
-                </option>
-              ))}
-            </select>
+                </button>
+              );
+            })}
           </div>
+          <span className="hidden xl:inline text-xs text-slate-400">
+            Shared dictionary ({terms.length} terms · {snippets.length} snippets)
+          </span>
         </div>
 
         {/* Structuring Engine Toggle */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           <span className="text-xs text-slate-500 whitespace-nowrap">Structuring</span>
           <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg">
             <button
@@ -608,7 +757,7 @@ export function VoiceWorkspace({
               }`}
             >
               <Sparkles className="w-3.5 h-3.5" />
-              Gemini AI
+              Gemini AI{geminiAvailable === false ? ' (Key needed)' : ''}
             </button>
           </div>
         </div>
@@ -622,7 +771,7 @@ export function VoiceWorkspace({
               01. Voice Capture &amp; Dictation
             </h2>
             <p className="mt-1 text-xs text-slate-500">
-              Speak naturally in English, Hindi, Hinglish, Kannada, Tamil, Telugu, or Marathi — or dictate with Wispr Flow directly into the capture field.
+              Hold for push-to-talk or tap to toggle continuous listening. Supports natural English + Indian regional code-switching and Wispr Flow dictation.
             </p>
           </div>
           <div className="flex items-center gap-3 text-xs text-slate-600 font-mono tabular-nums">
@@ -648,10 +797,40 @@ export function VoiceWorkspace({
           {/* Primary Microphone Control */}
           <div className="lg:col-span-4 flex flex-col justify-between bg-slate-50 border border-slate-200 rounded-xl p-5">
             <div className="space-y-4">
+              <div>
+                <label htmlFor="locale-select" className="block text-[11px] font-medium text-slate-500 mb-1.5">
+                  Spoken Language / Accent
+                </label>
+                <select
+                  id="locale-select"
+                  value={speechLocale}
+                  onChange={(e) => {
+                    if (isListening) stopListening();
+                    setSpeechLocale(e.target.value);
+                  }}
+                  className="w-full text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-lg px-3 py-2 focus:outline-none focus:border-slate-400 cursor-pointer"
+                >
+                  {SPEECH_LOCALES.map((loc) => (
+                    <option key={loc.code} value={loc.code}>
+                      {loc.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <button
                 type="button"
-                onClick={toggleListening}
-                className={`w-full py-5 px-5 rounded-xl text-white font-medium transition-colors flex flex-col items-center justify-center gap-3 cursor-pointer ${
+                onPointerDown={handleMicPointerDown}
+                onPointerUp={handleMicPointerUp}
+                onPointerLeave={() => {
+                  if (isHoldCaptureRef.current && holdStartRef.current !== null) {
+                    const heldMs = Date.now() - holdStartRef.current;
+                    if (heldMs >= 380) stopListening();
+                    holdStartRef.current = null;
+                    isHoldCaptureRef.current = false;
+                  }
+                }}
+                className={`w-full py-5 px-5 rounded-xl text-white font-medium transition-colors flex flex-col items-center justify-center gap-2.5 select-none cursor-pointer ${
                   isListening ? 'bg-red-600 hover:bg-red-700' : accentPrimaryBg
                 }`}
               >
@@ -665,17 +844,17 @@ export function VoiceWorkspace({
                   )}
                 </span>
                 <span className="text-sm font-semibold whitespace-nowrap">
-                  {isListening ? 'Stop Voice Capture' : 'Start Voice Capture'}
+                  {isListening ? 'Stop Listening' : 'Hold or Tap to Speak'}
                 </span>
                 <span className="text-xs text-white/80">
-                  {isListening ? 'Listening in English + Indian accents' : 'Click or press Space / Alt+V'}
+                  {isListening ? `Listening (${speechLocale})` : 'Push-to-talk or Space / Alt+V'}
                 </span>
               </button>
 
               {/* Live Waveform Visualizer (active only when recording) */}
               <div
                 aria-label="Microphone audio level"
-                className="h-10 flex items-center justify-center gap-1.5 px-3"
+                className="h-9 flex items-center justify-center gap-1.5 px-3"
               >
                 {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((idx) => (
                   <span
@@ -686,9 +865,7 @@ export function VoiceWorkspace({
                         : 'h-1.5 bg-slate-300'
                     }`}
                     style={
-                      isListening
-                        ? { animationDelay: `${(idx % 5) * 110}ms` }
-                        : undefined
+                      isListening ? { animationDelay: `${(idx % 5) * 110}ms` } : undefined
                     }
                   />
                 ))}
@@ -697,7 +874,7 @@ export function VoiceWorkspace({
 
             <div className="pt-4 border-t border-slate-200 space-y-2.5">
               <p className="text-xs font-medium text-slate-600">
-                One-click code-switched samples
+                One-click {isClinic ? 'clinic' : 'warehouse'} voice samples
               </p>
               <div className="space-y-2">
                 {modePresets.map((preset) => (
@@ -739,7 +916,7 @@ export function VoiceWorkspace({
                     className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-900 hover:text-teal-700 disabled:opacity-40 cursor-pointer whitespace-nowrap"
                   >
                     <Wand2 className="w-3.5 h-3.5" />
-                    {isStructuringAI ? 'Structuring...' : 'Re-run Gemini AI'}
+                    {isStructuringAI ? 'Structuring...' : 'Run Gemini AI'}
                   </button>
                 )}
                 {combinedRaw.trim().length > 0 && (
@@ -764,12 +941,12 @@ export function VoiceWorkspace({
                 setInterimTranscript('');
                 setSummaryEditedManually(false);
               }}
-              rows={9}
+              rows={10}
               maxLength={4000}
               placeholder={
                 isClinic
-                  ? 'Start speaking or paste Wispr Flow dictation here... e.g. "Patient complaining of tez bukhar since two days, start Para 650 twice daily after food, order Dengue NS1 and apply viral protocol."'
-                  : 'Start speaking or paste Wispr Flow dictation here... e.g. "Walkthrough at bay char: 14 units of sku 902 damaged, maal kam hai by 6 boxes, forklift 2 hydraulic leak spotted, gadi late hai from Bhiwandi hub."'
+                  ? 'Start speaking or paste Wispr Flow dictation here... e.g. "Patient complaining of tez bukhar since two days start Para 650 twice daily after food order Dengue NS1 and apply viral protocol"'
+                  : 'Start speaking or paste Wispr Flow dictation here... e.g. "Walkthrough at bay char 14 units of sku 902 damaged maal kam hai by 6 boxes forklift 2 hydraulic leak spotted also gadi late hai from Bhiwandi hub"'
               }
               className="flex-1 w-full rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-900 leading-relaxed placeholder:text-slate-400 focus:outline-none focus:border-slate-400 resize-y"
             />
@@ -802,18 +979,18 @@ export function VoiceWorkspace({
         </div>
       </section>
 
-      {/* STEP 2: Team Dictionary & Snippet Normalization */}
+      {/* STEP 2: Team Dictionary & Snippet Normalization + Inline Quick Add */}
       <section className="bg-white border border-slate-200 rounded-xl p-6">
         <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-100">
           <div>
             <h2 className="font-display text-lg font-semibold text-slate-900">
-              02. Team Dictionary &amp; Snippet Normalization
+              02. Shared {isClinic ? 'Clinic' : 'Operations'} Dictionary Normalization
             </h2>
             <p className="mt-1 text-xs text-slate-500">
-              Regional phrases, Hinglish aliases, medication brands, SKU codes, and protocol triggers normalized automatically.
+              Regional phrases and domain jargon normalized live. Highlight any unrecognized phrase and add it inline—it updates immediately for every role seat.
             </p>
           </div>
-          <div className="flex items-center gap-4 text-xs">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
             <span className={`font-mono font-medium tabular-nums ${accentText}`}>
               {normalization.matches.length}{' '}
               {normalization.matches.length === 1 ? 'term matched' : 'terms matched'}
@@ -823,14 +1000,83 @@ export function VoiceWorkspace({
             </span>
             <button
               type="button"
+              onClick={handleOpenQuickAdd}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Spoken Term
+            </button>
+            <button
+              type="button"
               onClick={onOpenDictionary}
-              className="inline-flex items-center gap-1.5 font-medium text-slate-700 hover:text-slate-900 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 font-medium text-slate-600 hover:text-slate-900 cursor-pointer whitespace-nowrap"
             >
               <BookOpen className="w-3.5 h-3.5" />
-              Manage Dictionary
+              Full Library
             </button>
           </div>
         </div>
+
+        {/* Inline Quick-Add Term Bar */}
+        {showQuickAdd && (
+          <form
+            onSubmit={handleQuickAddSubmit}
+            className="mt-4 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-slate-900">
+                Add to Shared {isClinic ? 'Clinic' : 'Warehouse'} Dictionary (syncs to all {roles.length} seats)
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowQuickAdd(false)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="Close quick add"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <input
+                type="text"
+                required
+                value={quickAlias}
+                onChange={(e) => setQuickAlias(e.target.value)}
+                placeholder={isClinic ? 'Spoken phrase (e.g. sir dard)' : 'Spoken phrase (e.g. gate teen)'}
+                className="px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400"
+              />
+              <input
+                type="text"
+                required
+                maxLength={120}
+                value={quickCanonical}
+                onChange={(e) => setQuickCanonical(e.target.value)}
+                placeholder={
+                  isClinic ? 'Canonical term (e.g. Headache / Migraine)' : 'Canonical term (e.g. Dispatch Gate-03)'
+                }
+                className="px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400"
+              />
+              <select
+                value={quickCategory}
+                onChange={(e) => setQuickCategory(e.target.value as DictionaryCategory)}
+                className="px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400"
+              >
+                {portalCategories.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="submit"
+                disabled={isSavingTerm}
+                className={`px-4 py-2 text-xs font-medium text-white rounded-lg disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap ${accentPrimaryBg}`}
+              >
+                {isSavingTerm ? 'Adding...' : 'Save & Normalize Live'}
+              </button>
+            </div>
+          </form>
+        )}
 
         {combinedRaw.trim() ? (
           <div className="mt-5 space-y-5">
@@ -881,7 +1127,7 @@ export function VoiceWorkspace({
           </div>
         ) : (
           <p className="mt-5 text-sm text-slate-500">
-            Normalized text and matched Hinglish/jargon mappings will appear here as soon as you capture voice or select a sample transcript.
+            Normalized text and matched Hinglish/jargon mappings will appear here as soon as you speak or load a sample transcript.
           </p>
         )}
       </section>
@@ -894,35 +1140,56 @@ export function VoiceWorkspace({
               03. Structured Record &amp; Instant Export
             </h2>
             <p className="mt-1 text-xs text-slate-500">
-              Review or refine any structured field before copying to your EHR, WMS/ERP, or WhatsApp operations chat.
+              Logged under <span className="font-medium text-slate-700">{role}</span> · Edit any field before exporting to{' '}
+              {isClinic ? 'your EHR or WhatsApp' : 'your WMS/ERP or ops group'}.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleCopyStructuredLog}
               disabled={!combinedRaw.trim()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {copiedTarget === 'log' ? (
                 <Check className="w-3.5 h-3.5 text-emerald-600" />
               ) : (
                 <ClipboardCopy className="w-3.5 h-3.5" />
               )}
-              Copy Structured Log
+              Copy Log
             </button>
             <button
               type="button"
               onClick={handleCopySummary}
               disabled={!summaryText.trim()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {copiedTarget === 'summary' ? (
                 <Check className="w-3.5 h-3.5 text-emerald-600" />
               ) : (
                 <MessageSquareText className="w-3.5 h-3.5" />
               )}
-              {isClinic ? 'Copy WhatsApp Summary' : 'Copy Shift Handover'}
+              {isClinic ? 'Copy WhatsApp' : 'Copy Handover'}
+            </button>
+            {whatsappHref && (
+              <a
+                href={whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Open in WhatsApp
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={handleExportJson}
+              disabled={!combinedRaw.trim()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              JSON
             </button>
             <button
               type="button"
@@ -1067,15 +1334,15 @@ export function VoiceWorkspace({
         </div>
       </section>
 
-      {/* Compact Recent Saved Logs Feed */}
+      {/* Shared Portal Recent Logs Feed */}
       <section className="bg-white border border-slate-200 rounded-xl p-6">
         <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-100">
           <div>
             <h3 className="font-display text-base font-semibold text-slate-900">
-              Your Recent {isClinic ? 'Clinic Consultations' : 'Field Ops Logs'}
+              Recent {isClinic ? 'Clinic Consultations' : 'Warehouse Shift Logs'} Across Seats
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Saved privately to your VoiceVault account.
+              Saved logs from all roles in your {isClinic ? 'Clinic' : 'Field Ops'} portal.
             </p>
           </div>
           <button
@@ -1083,17 +1350,17 @@ export function VoiceWorkspace({
             onClick={onOpenLogs}
             className="text-xs font-medium text-slate-700 hover:text-slate-900 underline cursor-pointer whitespace-nowrap"
           >
-            View all logs ({recentLogs.length})
+            View all ({recentLogs.length})
           </button>
         </div>
 
-        {activeModeLogs.length === 0 ? (
+        {recentLogs.length === 0 ? (
           <p className="mt-4 text-sm text-slate-500">
-            No {isClinic ? 'consultation' : 'field ops'} logs saved yet. Dictate or load a sample preset above and click Save.
+            No {isClinic ? 'consultation' : 'shift'} logs saved yet. Capture a note above and save it to test cross-role handoffs.
           </p>
         ) : (
           <div className="mt-4 divide-y divide-slate-100">
-            {activeModeLogs.map((log) => (
+            {recentLogs.slice(0, 4).map((log) => (
               <div
                 key={log.id}
                 className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"

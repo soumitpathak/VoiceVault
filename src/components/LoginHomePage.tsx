@@ -1,18 +1,37 @@
 import { useState } from 'react';
 import { signInWithPopup } from 'firebase/auth';
-import { ArrowRight, Mic, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Building2, Mic, ShieldCheck, Stethoscope } from 'lucide-react';
+import { CLINIC_ROLES, FIELD_ROLES } from '../data/seedData';
 import { auth, googleProvider } from '../lib/firebase';
+import { WorkspaceMode } from '../types/voicevault';
+
+export const PENDING_PORTAL_KEY = 'voicevault_pending_portal';
 
 export function LoginHomePage() {
+  const [selectedPortal, setSelectedPortal] = useState<WorkspaceMode>('clinic');
+  const [selectedRole, setSelectedRole] = useState<string>(CLINIC_ROLES[0]);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const isClinic = selectedPortal === 'clinic';
+  const roles = isClinic ? CLINIC_ROLES : FIELD_ROLES;
+
+  const handleSelectPortal = (portal: WorkspaceMode) => {
+    setSelectedPortal(portal);
+    setSelectedRole(portal === 'clinic' ? CLINIC_ROLES[0] : FIELD_ROLES[0]);
+  };
 
   const handleGoogleSignIn = async () => {
     setErrorMessage(null);
     setIsSigningIn(true);
     try {
+      sessionStorage.setItem(
+        PENDING_PORTAL_KEY,
+        JSON.stringify({ mode: selectedPortal, role: selectedRole })
+      );
       await signInWithPopup(auth, googleProvider);
     } catch (error: unknown) {
+      sessionStorage.removeItem(PENDING_PORTAL_KEY);
       const code = (error as { code?: string })?.code;
       if (code === 'auth/popup-closed-by-user') {
         setErrorMessage('Sign-in window was closed before completing authentication.');
@@ -30,11 +49,15 @@ export function LoginHomePage() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-      {/* Minimal single-row top bar */}
+      {/* Clean single-row top bar */}
       <header className="w-full border-b border-slate-200 bg-white">
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
           <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-            <span className="w-8 h-8 rounded-lg bg-teal-700 text-white flex items-center justify-center">
+            <span
+              className={`w-8 h-8 rounded-lg text-white flex items-center justify-center transition-colors ${
+                isClinic ? 'bg-teal-700' : 'bg-amber-600'
+              }`}
+            >
               <Mic className="w-4 h-4" />
             </span>
             <span className="font-display text-lg font-bold tracking-tight text-slate-900">
@@ -43,7 +66,7 @@ export function LoginHomePage() {
           </div>
 
           <span className="text-xs text-slate-500 hidden sm:inline whitespace-nowrap shrink-0">
-            Outpatient Clinics · Warehouse &amp; Field Operations
+            Dedicated portals for Outpatient Clinics and Warehouse Operations
           </span>
 
           <button
@@ -57,57 +80,138 @@ export function LoginHomePage() {
         </div>
       </header>
 
-      {/* Main focal login section */}
+      {/* Main focal portal-based login section */}
       <main className="flex-1 flex items-center justify-center px-6 py-12 lg:py-16">
         <div className="max-w-5xl w-full grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
-          {/* Left editorial column */}
-          <div className="lg:col-span-7 space-y-6">
-            <p className="text-sm font-medium text-teal-700">
-              Voice-first structured logging for Indian teams
+          {/* Left editorial column tailored to the chosen portal */}
+          <div className="lg:col-span-6 space-y-6">
+            <p className={`text-sm font-medium ${isClinic ? 'text-teal-700' : 'text-amber-700'}`}>
+              {isClinic
+                ? 'VoiceVault Clinic Portal · Private Outpatient Care'
+                : 'VoiceVault Field Ops Portal · Warehouse & Logistics'}
             </p>
             <h1 className="font-display text-4xl sm:text-5xl font-bold tracking-tight text-slate-900 leading-[1.1] [text-wrap:balance]">
-              Speak naturally in English and Hinglish. Leave with clean records.
+              {isClinic
+                ? 'Keep your eyes on patients. Dictate in Hinglish.'
+                : 'Walk the floor hands-free. Log every shift cleanly.'}
             </h1>
             <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-              VoiceVault Bharat turns unscripted clinical consultations and warehouse floor walkthroughs into structured EHR entries, WhatsApp summaries, and shift handover notes—normalized with your team&apos;s shared dictionary.
+              {isClinic
+                ? 'Doctors, nurses, and front-desk coordinators capture complaints, prescriptions, lab orders, and WhatsApp patient summaries using one shared clinic dictionary.'
+                : 'Shift supervisors, quality inspectors, and dispatch leads capture damaged SKUs, manifest shortages, safety hazards, and handover notes in one shared operations workspace.'}
             </p>
 
-            {/* Clean static transformation illustration */}
-            <div className="pt-4 border-t border-slate-200 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-                <div>
-                  <p className="text-xs font-medium text-slate-500">Outpatient Clinic</p>
-                  <p className="mt-1.5 text-sm text-slate-700 leading-relaxed">
-                    &ldquo;Tez bukhar since 2 days, start Para 650 twice daily and order Dengue NS1.&rdquo;
-                  </p>
-                  <p className="mt-2 font-mono text-xs text-teal-800">
-                    High-Grade Fever · Paracetamol 650mg · Dengue NS1 Antigen
-                  </p>
-                </div>
-                <div>
-                  <p className="text-xs font-medium text-slate-500">Warehouse &amp; Field Ops</p>
-                  <p className="mt-1.5 text-sm text-slate-700 leading-relaxed">
-                    &ldquo;Bay char walkthrough: maal kam hai on SKU 902, gadi late hai from Bhiwandi.&rdquo;
-                  </p>
-                  <p className="mt-2 font-mono text-xs text-amber-800">
-                    Loading Bay-04 · SKU-WH-902 · Stock Shortage · Dispatch Delay
-                  </p>
-                </div>
-              </div>
+            {/* Portal-specific transformation preview */}
+            <div className="pt-5 border-t border-slate-200 space-y-2.5">
+              <p className="text-xs font-medium text-slate-500">
+                {isClinic ? 'Example Outpatient Dictation' : 'Example Floor Walkthrough Dictation'}
+              </p>
+              <p className="text-sm text-slate-700 leading-relaxed">
+                {isClinic
+                  ? '“Patient complaining of tez bukhar since 2 days, start Para 650 twice daily after food, order Dengue NS1 and apply viral protocol.”'
+                  : '“Walkthrough at bay char: 14 units of sku 902 damaged, maal kam hai by 6 boxes, forklift 2 hydraulic leak, gadi late hai from Bhiwandi hub.”'}
+              </p>
+              <p
+                className={`font-mono text-xs pt-1 ${
+                  isClinic ? 'text-teal-800' : 'text-amber-800'
+                }`}
+              >
+                {isClinic
+                  ? 'High-Grade Fever · Paracetamol 650mg (Dolo 650) · Dengue NS1 Antigen · Viral Protocol'
+                  : 'Loading Bay-04 · SKU-WH-902 · Stock Shortage · Forklift-02 Leak · Dispatch Delay'}
+              </p>
             </div>
           </div>
 
-          {/* Right single-elevation Firebase Auth Login Card */}
-          <div className="lg:col-span-5">
-            <div className="bg-white border border-slate-200 rounded-2xl p-8">
-              <h2 className="font-display text-2xl font-semibold text-slate-900">
-                Sign in to your workspace
-              </h2>
-              <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-                Access your personalized dictionary, reusable protocol snippets, and saved consultation or shift logs.
-              </p>
+          {/* Right single-elevation Portal + Role Firebase Login Card */}
+          <div className="lg:col-span-6">
+            <div className="bg-white border border-slate-200 rounded-2xl p-7 sm:p-8 space-y-6">
+              <div>
+                <h2 className="font-display text-2xl font-semibold text-slate-900">
+                  Choose your workspace portal
+                </h2>
+                <p className="mt-1.5 text-sm text-slate-600">
+                  Clinical and warehouse teams operate in strictly separated portals with dedicated dictionaries, roles, and log templates.
+                </p>
+              </div>
 
-              <div className="mt-8">
+              {/* Portal Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => handleSelectPortal('clinic')}
+                  className={`text-left p-4 rounded-xl border transition-colors cursor-pointer ${
+                    isClinic
+                      ? 'border-teal-600 bg-teal-50/50'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Stethoscope
+                      className={`w-4 h-4 shrink-0 ${isClinic ? 'text-teal-700' : 'text-slate-500'}`}
+                    />
+                    <span className="text-sm font-semibold text-slate-900 whitespace-nowrap">
+                      Outpatient Clinic
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+                    EHR notes, prescriptions, lab orders &amp; patient WhatsApp summaries.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectPortal('field')}
+                  className={`text-left p-4 rounded-xl border transition-colors cursor-pointer ${
+                    !isClinic
+                      ? 'border-amber-600 bg-amber-50/50'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Building2
+                      className={`w-4 h-4 shrink-0 ${!isClinic ? 'text-amber-700' : 'text-slate-500'}`}
+                    />
+                    <span className="text-sm font-semibold text-slate-900 whitespace-nowrap">
+                      Warehouse &amp; Field
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+                    Damaged SKUs, stock variances, safety hazards &amp; shift handovers.
+                  </p>
+                </button>
+              </div>
+
+              {/* Role Seat Picker */}
+              <div>
+                <p className="text-xs font-medium text-slate-700 mb-2">
+                  Sign in as role
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {roles.map((r) => {
+                    const active = selectedRole === r;
+                    return (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => setSelectedRole(r)}
+                        className={`px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? isClinic
+                              ? 'bg-teal-700 text-white border-teal-700'
+                              : 'bg-amber-600 text-white border-amber-600'
+                            : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        {r}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Firebase Google Auth CTA */}
+              <div className="pt-1">
                 <button
                   type="button"
                   onClick={handleGoogleSignIn}
@@ -133,7 +237,9 @@ export function LoginHomePage() {
                     />
                   </svg>
                   <span className="whitespace-nowrap">
-                    {isSigningIn ? 'Connecting with Google...' : 'Continue with Google'}
+                    {isSigningIn
+                      ? 'Connecting with Google...'
+                      : `Continue to ${isClinic ? 'Clinic' : 'Warehouse'} Portal`}
                   </span>
                   <ArrowRight className="w-4 h-4 shrink-0" />
                 </button>
@@ -142,19 +248,17 @@ export function LoginHomePage() {
               {errorMessage && (
                 <div
                   role="alert"
-                  className="mt-4 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 leading-relaxed"
+                  className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 leading-relaxed"
                 >
                   {errorMessage}
                 </div>
               )}
 
-              <div className="mt-8 pt-6 border-t border-slate-100 space-y-2.5 text-xs text-slate-500">
-                <div className="flex items-start gap-2.5">
-                  <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
-                  <span>
-                    Authenticated via Firebase Auth. Every user receives a private, persistent dictionary, snippet library, and log archive.
-                  </span>
-                </div>
+              <div className="pt-5 border-t border-slate-100 text-xs text-slate-500 flex items-start gap-2.5">
+                <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+                <span>
+                  Secured with Firebase Authentication. Your portal dictionary, snippets, and voice logs sync privately to your account.
+                </span>
               </div>
             </div>
           </div>

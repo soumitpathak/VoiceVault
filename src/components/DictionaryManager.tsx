@@ -61,27 +61,28 @@ export function DictionaryManager({
   onRestoreDefaults,
   onToast,
 }: DictionaryManagerProps) {
+  const isClinic = activeMode === 'clinic';
+  const availableCategories = isClinic ? CLINIC_CATEGORIES : FIELD_CATEGORIES;
+
   const [subTab, setSubTab] = useState<'terms' | 'snippets'>('terms');
-  const [modeFilter, setModeFilter] = useState<'all' | WorkspaceMode>('all');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | DictionaryCategory>('all');
   const [search, setSearch] = useState('');
 
-  // Term editor state
+  // Term editor state (strictly scoped to activeMode)
   const [showTermForm, setShowTermForm] = useState(false);
   const [editingTermId, setEditingTermId] = useState<string | null>(null);
   const [termCanonical, setTermCanonical] = useState('');
-  const [termMode, setTermMode] = useState<WorkspaceMode>(activeMode);
-  const [termCategory, setTermCategory] = useState<DictionaryCategory>(
-    activeMode === 'clinic' ? 'Medication' : 'Warehouse Zone'
-  );
+  const [termCategory, setTermCategory] = useState<DictionaryCategory>(availableCategories[0]);
   const [termAliasesInput, setTermAliasesInput] = useState('');
   const [isSubmittingTerm, setIsSubmittingTerm] = useState(false);
 
-  // Snippet editor state
+  // Snippet editor state (strictly scoped to activeMode)
   const [showSnippetForm, setShowSnippetForm] = useState(false);
   const [editingSnippetId, setEditingSnippetId] = useState<string | null>(null);
   const [snippetTrigger, setSnippetTrigger] = useState('');
-  const [snippetMode, setSnippetMode] = useState<WorkspaceMode>(activeMode);
-  const [snippetCategory, setSnippetCategory] = useState('Clinical Protocol');
+  const [snippetCategory, setSnippetCategory] = useState(
+    isClinic ? 'Clinical Protocol' : 'Shift Checklist'
+  );
   const [snippetExpansion, setSnippetExpansion] = useState('');
   const [isSubmittingSnippet, setIsSubmittingSnippet] = useState(false);
   const [isRestoring, setIsRestoring] = useState(false);
@@ -89,7 +90,7 @@ export function DictionaryManager({
   const filteredTerms = useMemo(() => {
     const q = search.trim().toLowerCase();
     return terms.filter((t) => {
-      if (modeFilter !== 'all' && t.mode !== modeFilter) return false;
+      if (categoryFilter !== 'all' && t.category !== categoryFilter) return false;
       if (!q) return true;
       return (
         t.canonical.toLowerCase().includes(q) ||
@@ -97,12 +98,11 @@ export function DictionaryManager({
         t.aliases.some((a) => a.toLowerCase().includes(q))
       );
     });
-  }, [terms, modeFilter, search]);
+  }, [terms, categoryFilter, search]);
 
   const filteredSnippets = useMemo(() => {
     const q = search.trim().toLowerCase();
     return snippets.filter((s) => {
-      if (modeFilter !== 'all' && s.mode !== modeFilter) return false;
       if (!q) return true;
       return (
         s.trigger.toLowerCase().includes(q) ||
@@ -110,13 +110,12 @@ export function DictionaryManager({
         s.category.toLowerCase().includes(q)
       );
     });
-  }, [snippets, modeFilter, search]);
+  }, [snippets, search]);
 
   const openNewTerm = () => {
     setEditingTermId(null);
     setTermCanonical('');
-    setTermMode(activeMode);
-    setTermCategory(activeMode === 'clinic' ? 'Medication' : 'Warehouse Zone');
+    setTermCategory(availableCategories[0]);
     setTermAliasesInput('');
     setShowTermForm(true);
   };
@@ -124,7 +123,6 @@ export function DictionaryManager({
   const openEditTerm = (term: DictionaryTerm) => {
     setEditingTermId(term.id);
     setTermCanonical(term.canonical);
-    setTermMode(term.mode);
     setTermCategory(term.category);
     setTermAliasesInput(term.aliases.join(', '));
     setShowTermForm(true);
@@ -147,15 +145,15 @@ export function DictionaryManager({
       const payload = {
         canonical: termCanonical.trim(),
         category: termCategory,
-        mode: termMode,
+        mode: activeMode,
         aliases,
       };
       if (editingTermId) {
         await onUpdateTerm(editingTermId, payload);
-        onToast('Dictionary term updated.', 'success');
+        onToast('Dictionary term updated across all portal seats.', 'success');
       } else {
         await onAddTerm(payload);
-        onToast('Dictionary term added to your library.', 'success');
+        onToast('Dictionary term added and shared across all portal seats.', 'success');
       }
       setShowTermForm(false);
     } catch (err) {
@@ -168,8 +166,7 @@ export function DictionaryManager({
   const openNewSnippet = () => {
     setEditingSnippetId(null);
     setSnippetTrigger('');
-    setSnippetMode(activeMode);
-    setSnippetCategory(activeMode === 'clinic' ? 'Clinical Protocol' : 'Shift Checklist');
+    setSnippetCategory(isClinic ? 'Clinical Protocol' : 'Shift Checklist');
     setSnippetExpansion('');
     setShowSnippetForm(true);
   };
@@ -177,7 +174,6 @@ export function DictionaryManager({
   const openEditSnippet = (snippet: TeamSnippet) => {
     setEditingSnippetId(snippet.id);
     setSnippetTrigger(snippet.trigger);
-    setSnippetMode(snippet.mode);
     setSnippetCategory(snippet.category);
     setSnippetExpansion(snippet.expansion);
     setShowSnippetForm(true);
@@ -195,7 +191,7 @@ export function DictionaryManager({
       const payload = {
         trigger: snippetTrigger.trim(),
         expansion: snippetExpansion.trim(),
-        mode: snippetMode,
+        mode: activeMode,
         category: snippetCategory.trim() || 'Protocol',
       };
       if (editingSnippetId) {
@@ -217,7 +213,10 @@ export function DictionaryManager({
     setIsRestoring(true);
     try {
       await onRestoreDefaults();
-      onToast('Default Indian clinic and field ops terms restored.', 'success');
+      onToast(
+        `Default ${isClinic ? 'clinic' : 'warehouse & logistics'} terms restored.`,
+        'success'
+      );
     } catch {
       onToast('Unable to restore default dictionary entries.', 'error');
     } finally {
@@ -225,11 +224,9 @@ export function DictionaryManager({
     }
   };
 
-  const availableCategories = termMode === 'clinic' ? CLINIC_CATEGORIES : FIELD_CATEGORIES;
-
   return (
     <div className="space-y-6">
-      {/* Header & Controls */}
+      {/* Header & Portal-Scoped Controls */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
           <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg">
@@ -242,7 +239,7 @@ export function DictionaryManager({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Domain Terms ({terms.length})
+              {isClinic ? 'Clinical Terms' : 'Operations Terms'} ({terms.length})
             </button>
             <button
               type="button"
@@ -257,22 +254,35 @@ export function DictionaryManager({
             </button>
           </div>
 
-          <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg">
-            {(['all', 'clinic', 'field'] as const).map((m) => (
+          {subTab === 'terms' && (
+            <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg">
               <button
-                key={m}
                 type="button"
-                onClick={() => setModeFilter(m)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  modeFilter === m
+                onClick={() => setCategoryFilter('all')}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  categoryFilter === 'all'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {m === 'all' ? 'All Modes' : m === 'clinic' ? 'Clinic' : 'Field Ops'}
+                All
               </button>
-            ))}
-          </div>
+              {availableCategories.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setCategoryFilter(cat)}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    categoryFilter === cat
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -293,7 +303,7 @@ export function DictionaryManager({
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            {isRestoring ? 'Restoring...' : 'Restore Seed Terms'}
+            {isRestoring ? 'Restoring...' : 'Restore Defaults'}
           </button>
           <button
             type="button"
@@ -314,7 +324,9 @@ export function DictionaryManager({
         >
           <div className="flex items-center justify-between">
             <h3 className="font-display text-base font-semibold text-slate-900">
-              {editingTermId ? 'Edit Dictionary Term' : 'Add Shared Dictionary Term'}
+              {editingTermId
+                ? `Edit ${isClinic ? 'Clinic' : 'Operations'} Term`
+                : `Add Shared ${isClinic ? 'Clinic' : 'Operations'} Term`}
             </h3>
             <button
               type="button"
@@ -326,7 +338,7 @@ export function DictionaryManager({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
                 Canonical Term
@@ -337,26 +349,9 @@ export function DictionaryManager({
                 maxLength={120}
                 value={termCanonical}
                 onChange={(e) => setTermCanonical(e.target.value)}
-                placeholder="e.g. Dengue NS1 Antigen or SKU-WH-902"
+                placeholder={isClinic ? 'e.g. Dengue NS1 Antigen' : 'e.g. Loading Bay-04 or SKU-WH-902'}
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400"
               />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Workspace Mode
-              </label>
-              <select
-                value={termMode}
-                onChange={(e) => {
-                  const next = e.target.value as WorkspaceMode;
-                  setTermMode(next);
-                  setTermCategory(next === 'clinic' ? 'Medication' : 'Warehouse Zone');
-                }}
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-slate-400"
-              >
-                <option value="clinic">Private Outpatient Clinic</option>
-                <option value="field">Warehouse &amp; Field Ops</option>
-              </select>
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -385,7 +380,7 @@ export function DictionaryManager({
               required
               value={termAliasesInput}
               onChange={(e) => setTermAliasesInput(e.target.value)}
-              placeholder="e.g. dengue test, ns1, ns1 test"
+              placeholder={isClinic ? 'e.g. dengue test, ns1, ns1 test' : 'e.g. bay char, bay four, bay 4'}
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400"
             />
           </div>
@@ -429,7 +424,7 @@ export function DictionaryManager({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
                 Spoken Trigger Phrase
@@ -440,22 +435,9 @@ export function DictionaryManager({
                 maxLength={100}
                 value={snippetTrigger}
                 onChange={(e) => setSnippetTrigger(e.target.value)}
-                placeholder="e.g. viral protocol"
+                placeholder={isClinic ? 'e.g. viral protocol' : 'e.g. standard bay check'}
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400"
               />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Workspace Mode
-              </label>
-              <select
-                value={snippetMode}
-                onChange={(e) => setSnippetMode(e.target.value as WorkspaceMode)}
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-slate-400"
-              >
-                <option value="clinic">Private Outpatient Clinic</option>
-                <option value="field">Warehouse &amp; Field Ops</option>
-              </select>
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -467,7 +449,7 @@ export function DictionaryManager({
                 maxLength={60}
                 value={snippetCategory}
                 onChange={(e) => setSnippetCategory(e.target.value)}
-                placeholder="e.g. Clinical Protocol or Shift Checklist"
+                placeholder={isClinic ? 'e.g. Clinical Protocol' : 'e.g. Shift Checklist'}
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400"
               />
             </div>
@@ -530,7 +512,7 @@ export function DictionaryManager({
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-xs text-slate-500">
                     <th className="py-3 px-5 font-medium">Canonical Term</th>
-                    <th className="py-3 px-4 font-medium">Mode / Category</th>
+                    <th className="py-3 px-4 font-medium">Category</th>
                     <th className="py-3 px-4 font-medium">Spoken &amp; Hinglish Aliases</th>
                     <th className="py-3 px-5 font-medium text-right">Actions</th>
                   </tr>
@@ -541,12 +523,8 @@ export function DictionaryManager({
                       <td className="py-3.5 px-5 font-medium text-slate-900 whitespace-nowrap">
                         {term.canonical}
                       </td>
-                      <td className="py-3.5 px-4 text-xs text-slate-500 whitespace-nowrap">
-                        <span className={term.mode === 'clinic' ? 'text-teal-700 font-medium' : 'text-amber-700 font-medium'}>
-                          {term.mode === 'clinic' ? 'Clinic' : 'Field Ops'}
-                        </span>
-                        <span aria-hidden="true"> · </span>
-                        <span>{term.category}</span>
+                      <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
+                        {term.category}
                       </td>
                       <td className="py-3.5 px-4 font-mono text-xs text-slate-600">
                         {term.aliases.join(', ')}
@@ -582,13 +560,12 @@ export function DictionaryManager({
           )}
         </div>
       ) : (
-        /* Snippets List */
         <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
           {filteredSnippets.length === 0 ? (
             <div className="p-10 text-center">
               <p className="text-sm font-medium text-slate-900">No matching reusable snippets</p>
               <p className="mt-1 text-xs text-slate-500">
-                Create a spoken trigger phrase to expand common protocols or shift checklists.
+                Create a spoken trigger phrase to expand standard protocols or checklists.
               </p>
               <button
                 type="button"
@@ -608,18 +585,6 @@ export function DictionaryManager({
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span className="font-mono font-semibold text-slate-900">
                       &ldquo;{snippet.trigger}&rdquo;
-                    </span>
-                    <span aria-hidden="true" className="text-slate-300">
-                      ·
-                    </span>
-                    <span
-                      className={
-                        snippet.mode === 'clinic'
-                          ? 'text-teal-700 font-medium'
-                          : 'text-amber-700 font-medium'
-                      }
-                    >
-                      {snippet.mode === 'clinic' ? 'Clinic' : 'Field Ops'}
                     </span>
                     <span aria-hidden="true" className="text-slate-300">
                       ·

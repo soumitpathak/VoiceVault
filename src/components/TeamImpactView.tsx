@@ -1,30 +1,33 @@
-import { useMemo, useState } from 'react';
-import { TEAM_SEAT_ROSTER } from '../data/seedData';
+import { useMemo } from 'react';
+import { CLINIC_ROLES, FIELD_ROLES, TEAM_SEAT_ROSTER } from '../data/seedData';
 import { UserProfile, VoiceLog, WorkspaceMode } from '../types/voicevault';
 
 interface TeamImpactViewProps {
+  activeMode: WorkspaceMode;
+  activeRole: string;
   profile: UserProfile | null;
   logs: VoiceLog[];
   dictionaryCount: number;
   snippetsCount: number;
+  onSelectSeat: (role: string) => void;
 }
 
 export function TeamImpactView({
+  activeMode,
+  activeRole,
   profile,
   logs,
   dictionaryCount,
   snippetsCount,
+  onSelectSeat,
 }: TeamImpactViewProps) {
-  const [teamFilter, setTeamFilter] = useState<'all' | WorkspaceMode>('all');
+  const isClinic = activeMode === 'clinic';
+  const roles = isClinic ? CLINIC_ROLES : FIELD_ROLES;
 
-  const personalStats = useMemo(() => {
-    const totalWords =
-      profile?.totalWordsLogged ?? logs.reduce((acc, l) => acc + l.wordCount, 0);
-    const totalLogs = profile?.totalLogsCount ?? logs.length;
-    const totalMatches =
-      profile?.totalMatchedTerms ?? logs.reduce((acc, l) => acc + l.matchedTermsCount, 0);
-
-    // Conservative 3x voice-vs-typing time saved estimate (~35 typed wpm vs ~120 spoken wpm)
+  const portalStats = useMemo(() => {
+    const totalWords = logs.reduce((acc, l) => acc + l.wordCount, 0);
+    const totalLogs = logs.length;
+    const totalMatches = logs.reduce((acc, l) => acc + l.matchedTermsCount, 0);
     const minutesSaved = Math.round((totalWords / 38) * 0.72);
     const avgMatches = totalLogs > 0 ? (totalMatches / totalLogs).toFixed(1) : '0.0';
 
@@ -35,27 +38,39 @@ export function TeamImpactView({
       minutesSaved,
       avgMatches,
     };
-  }, [profile, logs]);
+  }, [logs]);
 
-  const filteredRoster = useMemo(
-    () =>
-      teamFilter === 'all'
-        ? TEAM_SEAT_ROSTER
-        : TEAM_SEAT_ROSTER.filter((m) => m.mode === teamFilter),
-    [teamFilter]
+  const liveSeatCounts = useMemo(() => {
+    const map = new Map<string, { logs: number; words: number; matches: number }>();
+    for (const r of roles) {
+      map.set(r, { logs: 0, words: 0, matches: 0 });
+    }
+    for (const log of logs) {
+      const current = map.get(log.role) ?? { logs: 0, words: 0, matches: 0 };
+      current.logs += 1;
+      current.words += log.wordCount;
+      current.matches += log.matchedTermsCount;
+      map.set(log.role, current);
+    }
+    return map;
+  }, [logs, roles]);
+
+  const portalRoster = useMemo(
+    () => TEAM_SEAT_ROSTER.filter((m) => m.mode === activeMode),
+    [activeMode]
   );
 
   return (
     <div className="space-y-8">
-      {/* Personal User Activity Summary */}
+      {/* Portal Live Dictation Activity */}
       <section className="bg-white border border-slate-200 rounded-xl p-6">
         <div className="pb-5 border-b border-slate-100">
           <h2 className="font-display text-lg font-semibold text-slate-900">
-            Your Personalized Dictation Activity
+            {isClinic ? 'Clinic Portal' : 'Warehouse Portal'} Live Dictation Activity
           </h2>
           <p className="mt-1 text-xs text-slate-500">
-            Live metrics synced from {profile?.displayName || 'your'} VoiceVault account ·{' '}
-            {dictionaryCount} active dictionary terms · {snippetsCount} snippets
+            Synced to {profile?.displayName || 'your'} workspace · {dictionaryCount} shared{' '}
+            {isClinic ? 'clinical' : 'operations'} terms · {snippetsCount} reusable snippets
           </p>
         </div>
 
@@ -63,58 +78,43 @@ export function TeamImpactView({
           <div>
             <p className="text-xs text-slate-500">Spoken Words Logged</p>
             <p className="mt-1.5 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
-              {personalStats.totalWords.toLocaleString('en-IN')}
+              {portalStats.totalWords.toLocaleString('en-IN')}
             </p>
           </div>
           <div>
             <p className="text-xs text-slate-500">Saved Structured Logs</p>
             <p className="mt-1.5 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
-              {personalStats.totalLogs.toLocaleString('en-IN')}
+              {portalStats.totalLogs.toLocaleString('en-IN')}
             </p>
           </div>
           <div>
             <p className="text-xs text-slate-500">Avg Dictionary Matches / Log</p>
-            <p className="mt-1.5 font-mono text-2xl font-semibold text-teal-700 tabular-nums">
-              {personalStats.avgMatches}
+            <p
+              className={`mt-1.5 font-mono text-2xl font-semibold tabular-nums ${
+                isClinic ? 'text-teal-700' : 'text-amber-700'
+              }`}
+            >
+              {portalStats.avgMatches}
             </p>
           </div>
           <div>
             <p className="text-xs text-slate-500">Estimated Time Saved</p>
             <p className="mt-1.5 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
-              {personalStats.minutesSaved} min
+              {portalStats.minutesSaved} min
             </p>
           </div>
         </div>
       </section>
 
-      {/* Multi-Seat Team Benchmark Roster */}
+      {/* Multi-Seat Team Roster (Live Seat Activity + Benchmarks) */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="p-6 border-b border-slate-100 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="font-display text-lg font-semibold text-slate-900">
-              Multi-Seat Team Adoption Benchmarks
-            </h2>
-            <p className="mt-1 text-xs text-slate-500">
-              Daily spoken word volume, dictionary match accuracy, and shift time savings across Indian outpatient clinic and warehouse roles.
-            </p>
-          </div>
-
-          <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg">
-            {(['all', 'clinic', 'field'] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setTeamFilter(m)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  teamFilter === m
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {m === 'all' ? 'All Seats (6)' : m === 'clinic' ? 'Clinic Team' : 'Field Ops Team'}
-              </button>
-            ))}
-          </div>
+        <div className="p-6 border-b border-slate-100">
+          <h2 className="font-display text-lg font-semibold text-slate-900">
+            {isClinic ? 'Outpatient Clinic Team Seats' : 'Warehouse & Field Operations Seats'}
+          </h2>
+          <p className="mt-1 text-xs text-slate-500">
+            All seats share the exact same live dictionary and snippets. Click any seat to switch into that role in the Voice Workspace.
+          </p>
         </div>
 
         <div className="overflow-x-auto">
@@ -122,47 +122,57 @@ export function TeamImpactView({
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs text-slate-500">
                 <th className="py-3 px-6 font-medium">Team Seat</th>
-                <th className="py-3 px-4 font-medium">Setting / Facility</th>
-                <th className="py-3 px-4 font-medium text-right">Daily Spoken Words</th>
-                <th className="py-3 px-4 font-medium text-right">Dictionary Match Rate</th>
-                <th className="py-3 px-4 font-medium text-right">Logs / Shift</th>
-                <th className="py-3 px-6 font-medium text-right">Est. Minutes Saved</th>
+                <th className="py-3 px-4 font-medium">Facility</th>
+                <th className="py-3 px-4 font-medium text-right">Your Session Logs</th>
+                <th className="py-3 px-4 font-medium text-right">Daily Benchmark Words</th>
+                <th className="py-3 px-4 font-medium text-right">Match Rate</th>
+                <th className="py-3 px-6 font-medium text-right">Seat Control</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
-              {filteredRoster.map((seat) => (
-                <tr key={seat.id} className="hover:bg-slate-50/80 transition-colors">
-                  <td className="py-3.5 px-6 whitespace-nowrap">
-                    <p className="font-medium text-slate-900">{seat.name}</p>
-                    <p className="text-xs text-slate-500">{seat.role}</p>
-                  </td>
-                  <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
-                    <span
-                      className={
-                        seat.mode === 'clinic'
-                          ? 'text-teal-700 font-medium'
-                          : 'text-amber-700 font-medium'
-                      }
-                    >
-                      {seat.mode === 'clinic' ? 'Clinic' : 'Field Ops'}
-                    </span>
-                    <span aria-hidden="true"> · </span>
-                    <span>{seat.location}</span>
-                  </td>
-                  <td className="py-3.5 px-4 text-right font-mono text-slate-900 tabular-nums">
-                    {seat.dailyWords.toLocaleString('en-IN')}
-                  </td>
-                  <td className="py-3.5 px-4 text-right font-mono text-slate-900 tabular-nums">
-                    {seat.matchRate}%
-                  </td>
-                  <td className="py-3.5 px-4 text-right font-mono text-slate-700 tabular-nums">
-                    {seat.logsToday}
-                  </td>
-                  <td className="py-3.5 px-6 text-right font-mono font-medium text-slate-900 tabular-nums">
-                    {seat.minutesSaved} min
-                  </td>
-                </tr>
-              ))}
+              {portalRoster.map((seat) => {
+                const live = liveSeatCounts.get(seat.role) ?? { logs: 0, words: 0, matches: 0 };
+                const isCurrent = activeRole === seat.role;
+                return (
+                  <tr key={seat.id} className="hover:bg-slate-50/80 transition-colors">
+                    <td className="py-3.5 px-6 whitespace-nowrap">
+                      <p className="font-medium text-slate-900">{seat.name}</p>
+                      <p className="text-xs text-slate-500">{seat.role}</p>
+                    </td>
+                    <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
+                      {seat.location}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono text-slate-900 tabular-nums">
+                      {live.logs} ({live.words} w)
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono text-slate-600 tabular-nums">
+                      {(seat.dailyWords + live.words).toLocaleString('en-IN')}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono text-slate-900 tabular-nums">
+                      {seat.matchRate}%
+                    </td>
+                    <td className="py-3.5 px-6 text-right whitespace-nowrap">
+                      {isCurrent ? (
+                        <span
+                          className={`text-xs font-medium ${
+                            isClinic ? 'text-teal-700' : 'text-amber-700'
+                          }`}
+                        >
+                          Active seat
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onSelectSeat(seat.role)}
+                          className="text-xs font-medium text-slate-700 hover:text-slate-900 underline cursor-pointer"
+                        >
+                          Switch to {seat.role}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

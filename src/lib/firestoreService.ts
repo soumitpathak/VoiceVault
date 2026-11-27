@@ -46,7 +46,10 @@ function toDate(val: unknown): Date | null {
   return null;
 }
 
-export async function ensureUserProfileAndSeed(user: User): Promise<void> {
+export async function ensureUserProfileAndSeed(
+  user: User,
+  initialSelection?: { mode: WorkspaceMode; role: string } | null
+): Promise<void> {
   const userPath = `users/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
 
@@ -60,13 +63,24 @@ export async function ensureUserProfileAndSeed(user: User): Promise<void> {
   let needsSeed = false;
 
   if (!snap.exists()) {
-    const safeName = sanitizeText(user.displayName || user.email?.split('@')[0] || 'Team Member', 100, 'Team Member');
+    const safeName = sanitizeText(
+      user.displayName || user.email?.split('@')[0] || 'Team Member',
+      100,
+      'Team Member'
+    );
+    const startMode: WorkspaceMode = initialSelection?.mode ?? 'clinic';
+    const startRole = sanitizeText(
+      initialSelection?.role || (startMode === 'clinic' ? 'Doctor' : 'Shift Supervisor'),
+      60,
+      startMode === 'clinic' ? 'Doctor' : 'Shift Supervisor'
+    );
+
     try {
       await setDoc(userRef, {
         uid: user.uid,
         displayName: safeName,
-        preferredMode: 'clinic' as WorkspaceMode,
-        preferredRole: 'Doctor',
+        preferredMode: startMode,
+        preferredRole: startRole,
         seededDefaults: false,
         totalWordsLogged: 0,
         totalLogsCount: 0,
@@ -82,6 +96,17 @@ export async function ensureUserProfileAndSeed(user: User): Promise<void> {
     const data = snap.data();
     if (!data?.seededDefaults) {
       needsSeed = true;
+    }
+    if (initialSelection) {
+      try {
+        await updateDoc(userRef, {
+          preferredMode: initialSelection.mode,
+          preferredRole: sanitizeText(initialSelection.role, 60, 'Doctor'),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, userPath);
+      }
     }
   }
 
