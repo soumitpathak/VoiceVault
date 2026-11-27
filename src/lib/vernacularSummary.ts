@@ -225,7 +225,8 @@ export function formatLocalizedSummaryLocal(
   fields: StructuredFields,
   role: string,
   authorName: string,
-  lang: SummaryLanguageCode
+  lang: SummaryLanguageCode,
+  recordRef?: string
 ): string {
   const L = LABELS[lang];
   const timestamp = new Date().toLocaleString('en-IN', {
@@ -234,11 +235,13 @@ export function formatLocalizedSummaryLocal(
     hour: '2-digit',
     minute: '2-digit',
   });
+  const cleanRef = recordRef?.trim();
 
   if (mode === 'clinic') {
     const c = fields as ClinicFields;
     return [
       `*${L.clinicHeader}* (${timestamp})`,
+      ...(cleanRef ? [`*Patient Ref:* ${cleanRef}`] : []),
       `${L.loggedBy}: ${authorName} (${role})`,
       '',
       `*${L.chiefComplaint}:* ${applyLocalGlossary(c.chiefComplaint, lang) || '—'}`,
@@ -254,6 +257,7 @@ export function formatLocalizedSummaryLocal(
   const f = fields as FieldOpsFields;
   return [
     `[${L.fieldHeader} · ${timestamp}]`,
+    ...(cleanRef ? [`GRN / Shipment Ref: ${cleanRef}`] : []),
     `${L.loggedBy}: ${authorName} (${role})`,
     `${L.zone}: ${applyLocalGlossary(f.zoneFacility, lang) || '—'}`,
     `${L.damagedSkus}: ${applyLocalGlossary(f.damagedSkus, lang) || L.none}`,
@@ -264,8 +268,11 @@ export function formatLocalizedSummaryLocal(
   ].join('\n');
 }
 
-export function speakSummaryAloud(
-  text: string,
+let activeAudioEl: HTMLAudioElement | null = null;
+let activePlaybackSeq = 0;
+
+function speakWithBrowserFallback(
+  cleaned: string,
   lang: SummaryLanguageCode,
   onStart: () => void,
   onEnd: () => void,
@@ -273,12 +280,6 @@ export function speakSummaryAloud(
 ): void {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     onError('Audio readback is not supported in this browser.');
-    return;
-  }
-
-  const cleaned = text.replace(/[*_`#[\]]/g, '').trim();
-  if (!cleaned) {
-    onError('Nothing to read aloud yet.');
     return;
   }
 
@@ -308,7 +309,95 @@ export function speakSummaryAloud(
   }
 }
 
+export function speakSummaryAloud(
+  text: string,
+  lang: SummaryLanguageCode,
+  onStart: () => void,
+  onEnd: () => void,
+  onError: (msg: string) => void,
+  options?: {
+    mode?: WorkspaceMode;
+    preferServerTts?: boolean;
+    onLoading?: () => void;
+  }
+): void {
+  const cleaned = text.replace(/[*_`#[\]]/g, '').trim();
+  if (!cleaned) {
+    onError('Nothing to read aloud yet.');
+    return;
+  }
+
+  stopSpeakingAloud();
+  const seq = ++activePlaybackSeq;
+
+  const shouldUseServerTts = options?.preferServerTts !== false;
+  if (!shouldUseServerTts) {
+    speakWithBrowserFallback(cleaned, lang, onStart, onEnd, onError);
+    return;
+  }
+
+  options?.onLoading?.();
+
+  fetch('/api/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      text: cleaned,
+      language: lang,
+      mode: options?.mode || 'clinic',
+    }),
+  })
+    .then(async (res) => {
+      if (!res.ok) {
+        throw new Error('Server TTS unavailable');
+      }
+      return res.json();
+    })
+    .then((data) => {
+      if (seq !== activePlaybackSeq) return;
+      if (typeof data?.audioBase64 !== 'string' || !data.audioBase64) {
+        throw new Error('Empty audio payload');
+      }
+      const mime = typeof data.mimeType === 'string' ? data.mimeType : 'audio/wav';
+      const audio = new Audio(`data:${mime};base64,${data.audioBase64}`);
+      activeAudioEl = audio;
+      audio.onplay = () => {
+        if (seq === activePlaybackSeq) onStart();
+      };
+      audio.onended = () => {
+        if (activeAudioEl === audio) activeAudioEl = null;
+        if (seq === activePlaybackSeq) onEnd();
+      };
+      audio.onerror = () => {
+        if (activeAudioEl === audio) activeAudioEl = null;
+        if (seq === activePlaybackSeq) {
+          speakWithBrowserFallback(cleaned, lang, onStart, onEnd, onError);
+        }
+      };
+      return audio.play().catch(() => {
+        if (activeAudioEl === audio) activeAudioEl = null;
+        if (seq === activePlaybackSeq) {
+          speakWithBrowserFallback(cleaned, lang, onStart, onEnd, onError);
+        }
+      });
+    })
+    .catch(() => {
+      if (seq !== activePlaybackSeq) return;
+      speakWithBrowserFallback(cleaned, lang, onStart, onEnd, onError);
+    });
+}
+
 export function stopSpeakingAloud(): void {
+  activePlaybackSeq++;
+  if (activeAudioEl) {
+    try {
+      activeAudioEl.pause();
+      activeAudioEl.currentTime = 0;
+    } catch {
+      // ignore
+    }
+    activeAudioEl = null;
+  }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     window.speechSynthesis.cancel();
   }

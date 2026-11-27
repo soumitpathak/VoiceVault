@@ -80,6 +80,7 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
   const [mode, setMode] = useState<WorkspaceMode>('clinic');
   const [role, setRole] = useState<string>('Doctor');
   const [loadedDraft, setLoadedDraft] = useState<VoiceLog | null>(null);
+  const [logsRefFilter, setLogsRefFilter] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const showToast = useCallback(
@@ -181,6 +182,7 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
     const nextRole = nextMode === 'clinic' ? CLINIC_ROLES[0] : FIELD_ROLES[0];
     setMode(nextMode);
     setRole(nextRole);
+    setLogsRefFilter(null);
     setSection('workspace');
     setMobileNavOpen(false);
     showToast(
@@ -496,7 +498,10 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
                     await saveVoiceLog(user.uid, payload);
                   }}
                   onOpenDictionary={() => setSection('dictionary')}
-                  onOpenLogs={() => setSection('logs')}
+                  onOpenLogs={(filterRef?: string) => {
+                    setLogsRefFilter(filterRef || null);
+                    setSection('logs');
+                  }}
                   onToast={showToast}
                 />
               )}
@@ -538,7 +543,10 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
               {section === 'logs' && (
                 <SavedLogsView
                   activeMode={mode}
+                  authorName={authorName}
                   logs={portalLogs}
+                  initialRefFilter={logsRefFilter}
+                  onClearInitialRefFilter={() => setLogsRefFilter(null)}
                   onLoadIntoWorkspace={handleLoadIntoWorkspace}
                   onDeleteLog={async (id) => {
                     await deleteVoiceLog(user.uid, id);

@@ -4,6 +4,8 @@ import {
   ClipboardCopy,
   ExternalLink,
   FileSpreadsheet,
+  History,
+  Printer,
   Search,
   Trash2,
   Volume2,
@@ -12,12 +14,17 @@ import {
 } from 'lucide-react';
 import { CLINIC_ROLES, FIELD_ROLES } from '../data/seedData';
 import { generatePortalDigest } from '../lib/digestGenerator';
+import { detectRedFlags } from '../lib/redFlagEngine';
 import { speakSummaryAloud, stopSpeakingAloud } from '../lib/vernacularSummary';
 import { ClinicFields, FieldOpsFields, VoiceLog, WorkspaceMode } from '../types/voicevault';
+import { PrintableSlipModal } from './PrintableSlipModal';
 
 interface SavedLogsViewProps {
   activeMode: WorkspaceMode;
+  authorName: string;
   logs: VoiceLog[];
+  initialRefFilter?: string | null;
+  onClearInitialRefFilter?: () => void;
   onLoadIntoWorkspace: (log: VoiceLog) => void;
   onDeleteLog: (logId: string) => Promise<void>;
   onGoToWorkspace: () => void;
@@ -26,7 +33,10 @@ interface SavedLogsViewProps {
 
 export function SavedLogsView({
   activeMode,
+  authorName,
   logs,
+  initialRefFilter,
+  onClearInitialRefFilter,
   onLoadIntoWorkspace,
   onDeleteLog,
   onGoToWorkspace,
@@ -36,10 +46,19 @@ export function SavedLogsView({
   const roles = isClinic ? CLINIC_ROLES : FIELD_ROLES;
 
   const [roleFilter, setRoleFilter] = useState<string>('all');
+  const [refFilter, setRefFilter] = useState<string>(initialRefFilter || '');
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showDigest, setShowDigest] = useState(false);
   const [isSpeakingDigest, setIsSpeakingDigest] = useState(false);
+  const [printLog, setPrintLog] = useState<VoiceLog | null>(null);
+
+  useEffect(() => {
+    if (initialRefFilter) {
+      setRefFilter(initialRefFilter);
+      onClearInitialRefFilter?.();
+    }
+  }, [initialRefFilter, onClearInitialRefFilter]);
 
   useEffect(() => {
     return () => {
@@ -49,22 +68,31 @@ export function SavedLogsView({
 
   const filteredLogs = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const rf = refFilter.trim().toLowerCase();
     return logs.filter((log) => {
       if (roleFilter !== 'all' && log.role !== roleFilter) return false;
+      if (rf && (log.recordRef || '').trim().toLowerCase() !== rf) return false;
       if (!q) return true;
       return (
+        (log.recordRef || '').toLowerCase().includes(q) ||
         log.rawTranscript.toLowerCase().includes(q) ||
         log.normalizedTranscript.toLowerCase().includes(q) ||
         log.summaryText.toLowerCase().includes(q) ||
         log.role.toLowerCase().includes(q)
       );
     });
-  }, [logs, roleFilter, search]);
+  }, [logs, roleFilter, refFilter, search]);
 
   const activeLog = useMemo(() => {
     if (filteredLogs.length === 0) return null;
     return filteredLogs.find((l) => l.id === selectedId) || filteredLogs[0];
   }, [filteredLogs, selectedId]);
+
+  const activeLogRefCount = useMemo(() => {
+    const rf = (activeLog?.recordRef || '').trim().toLowerCase();
+    if (!rf) return 0;
+    return logs.filter((l) => (l.recordRef || '').trim().toLowerCase() === rf).length;
+  }, [logs, activeLog]);
 
   const digest = useMemo(
     () => (showDigest ? generatePortalDigest(activeMode, logs) : null),
@@ -95,7 +123,8 @@ export function SavedLogsView({
       (msg) => {
         setIsSpeakingDigest(false);
         onToast(msg, 'error');
-      }
+      },
+      { mode: activeMode }
     );
   };
 
@@ -140,8 +169,8 @@ export function SavedLogsView({
               onChange={(e) => setSearch(e.target.value)}
               placeholder={
                 isClinic
-                  ? 'Search consultations, meds, symptoms...'
-                  : 'Search bays, SKUs, hazards, delays...'
+                  ? 'Search patient ref, meds, symptoms...'
+                  : 'Search GRN/vehicle, bays, SKUs...'
               }
               className="pl-8 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400 w-56"
             />
@@ -170,6 +199,27 @@ export function SavedLogsView({
           </button>
         </div>
       </div>
+
+      {/* Active Continuity Timeline Filter Strip */}
+      {refFilter && (
+        <div className="bg-white border border-slate-300 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 text-slate-700">
+            <History className="w-4 h-4 text-slate-500 shrink-0" />
+            <span>
+              Showing {isClinic ? 'Patient Visit Timeline' : 'GRN / Shipment Timeline'} for{' '}
+              <span className="font-mono font-semibold text-slate-900">{refFilter}</span> ·{' '}
+              {filteredLogs.length} {filteredLogs.length === 1 ? 'record' : 'records'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRefFilter('')}
+            className="text-xs font-medium text-slate-600 hover:text-slate-900 underline cursor-pointer whitespace-nowrap"
+          >
+            Show all records
+          </button>
+        </div>
+      )}
 
       {/* Multi-Seat Shift Handover / End-of-Day OPD Digest Panel */}
       {showDigest && digest && (
@@ -302,7 +352,8 @@ export function SavedLogsView({
                     {headline}
                   </p>
                   <p className="mt-1.5 text-xs text-slate-500 font-mono tabular-nums">
-                    {log.wordCount} words · {log.matchedTermsCount} dictionary matches ·{' '}
+                    {log.recordRef ? `${log.recordRef} · ` : ''}
+                    {log.wordCount} words · {log.matchedTermsCount} matches ·{' '}
                     {log.engine === 'gemini' ? 'Gemini AI' : 'Local Parser'}
                   </p>
                 </button>
@@ -316,6 +367,7 @@ export function SavedLogsView({
               <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100">
                 <div>
                   <p className="text-xs text-slate-500 font-mono tabular-nums">
+                    {activeLog.recordRef ? `${activeLog.recordRef} · ` : ''}
                     {activeLog.role} · {activeLog.wordCount} words · {activeLog.matchedTermsCount}{' '}
                     matches
                   </p>
@@ -327,6 +379,16 @@ export function SavedLogsView({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {activeLog.recordRef && !refFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setRefFilter(activeLog.recordRef || '')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                    >
+                      <History className="w-3.5 h-3.5" />
+                      Timeline ({activeLogRefCount})
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => copySummary(activeLog.summaryText)}
@@ -344,6 +406,14 @@ export function SavedLogsView({
                     <ExternalLink className="w-3.5 h-3.5" />
                     WhatsApp
                   </a>
+                  <button
+                    type="button"
+                    onClick={() => setPrintLog(activeLog)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    Print PDF
+                  </button>
                   <button
                     type="button"
                     onClick={() => onLoadIntoWorkspace(activeLog)}
@@ -443,6 +513,21 @@ export function SavedLogsView({
             </div>
           )}
         </div>
+      )}
+
+      {printLog && (
+        <PrintableSlipModal
+          mode={activeMode}
+          role={printLog.role}
+          authorName={authorName}
+          recordRef={printLog.recordRef}
+          fields={printLog.fields}
+          summaryText={printLog.summaryText}
+          redFlags={detectRedFlags(activeMode, printLog.normalizedTranscript, printLog.fields)}
+          timestamp={printLog.createdAt}
+          referenceId={`${isClinic ? 'OPD' : 'OPS'}-${printLog.id.slice(-6).toUpperCase()}`}
+          onClose={() => setPrintLog(null)}
+        />
       )}
     </div>
   );

@@ -177,6 +177,10 @@
           "minLength": 1,
           "maxLength": 60
         },
+        "recordRef": {
+          "type": "string",
+          "maxLength": 100
+        },
         "rawTranscript": {
           "type": "string",
           "minLength": 1,

@@ -240,6 +240,7 @@ service cloud.firestore {
           'ownerId',
           'mode',
           'role',
+          'recordRef',
           'rawTranscript',
           'normalizedTranscript',
           'matchedTermsCount',
@@ -257,6 +258,7 @@ service cloud.firestore {
         data.role is string &&
         data.role.size() >= 1 &&
         data.role.size() <= 60 &&
+        (!('recordRef' in data) || (data.recordRef is string && data.recordRef.size() <= 100)) &&
         data.rawTranscript is string &&
         data.rawTranscript.size() >= 1 &&
         data.rawTranscript.size() <= 4000 &&

@@ -342,6 +342,7 @@ export function subscribeLogs(
           ownerId: String(d.ownerId),
           mode: d.mode === 'field' ? 'field' : 'clinic',
           role: String(d.role || ''),
+          recordRef: typeof d.recordRef === 'string' ? d.recordRef : '',
           rawTranscript: String(d.rawTranscript || ''),
           normalizedTranscript: String(d.normalizedTranscript || ''),
           matchedTermsCount: Number(d.matchedTermsCount || 0),
@@ -530,6 +531,7 @@ export async function saveVoiceLog(
   input: {
     mode: WorkspaceMode;
     role: string;
+    recordRef?: string;
     rawTranscript: string;
     normalizedTranscript: string;
     matchedTermsCount: number;
@@ -543,12 +545,14 @@ export async function saveVoiceLog(
   const logPath = `users/${uid}/logs/${logId}`;
   const safeWordCount = Math.min(2000, Math.max(0, Math.round(input.wordCount)));
   const safeMatchCount = Math.min(500, Math.max(0, Math.round(input.matchedTermsCount)));
+  const safeRecordRef = sanitizeText(input.recordRef || '', 100, '');
 
   try {
     await setDoc(doc(db, 'users', uid, 'logs', logId), {
       ownerId: uid,
       mode: input.mode,
       role: sanitizeText(input.role, 60, input.mode === 'clinic' ? 'Doctor' : 'Shift Supervisor'),
+      recordRef: safeRecordRef,
       rawTranscript: sanitizeText(input.rawTranscript, 4000, 'Empty transcript'),
       normalizedTranscript: sanitizeText(input.normalizedTranscript, 5000, 'Empty transcript'),
       matchedTermsCount: safeMatchCount,

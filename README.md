@@ -21,9 +21,9 @@ Frontline staff naturally code-switch between English medical/logistics terms an
 
 VoiceVault Bharat separates clinical and logistics operations into **two strictly isolated portals** chosen at sign-in (with Firebase Google Authentication), each powered by a **3-step voice-to-structured-output pipeline**:
 
-1. **Step 1 — Capture & Hands-Free Commands:** Hold (push-to-talk) or tap to toggle continuous browser voice capture (`Space` / `Alt+V`) across six Indian speech locales (`en-IN`, `hi-IN`, `kn-IN`, `ta-IN`, `te-IN`, `mr-IN`), paste Wispr Flow dictations, or speak hands-free commands (`"Vault save log"`, `"Vault copy WhatsApp"`, `"Vault Hindi"`, `"Vault read aloud"`, `"Vault clear"`).
+1. **Step 1 — Capture, Audio Upload & Hands-Free Commands:** Hold (push-to-talk) or tap to toggle continuous browser voice capture (`Space` / `Alt+V`) across six Indian speech locales (`en-IN`, `hi-IN`, `kn-IN`, `ta-IN`, `te-IN`, `mr-IN`), **upload recorded WhatsApp/field voice notes** (`.mp3`, `.wav`, `.m4a`, `.ogg`, `.webm`) for auto-transcription via `POST /api/transcribe` (`gemini-3.5-transcribe`), paste Wispr Flow dictations, or speak hands-free commands (`"Vault save log"`, `"Vault copy WhatsApp"`, `"Vault Hindi"`, `"Vault read aloud"`, `"Vault clear"`).
 2. **Step 2 — Team Dictionary & Snippet Normalization:** Automatically maps spoken Hinglish/regional aliases and reusable protocol triggers (`tez bukhar` → `High-Grade Fever`, `para 650` → `Paracetamol 650mg (Dolo 650)`, `bay char` → `Loading Bay-04`, `maal kam hai` → `Stock Shortage`, `viral protocol` → full clinical care instructions). Highlight any unrecognized phrase and add it inline to immediately normalize it across every role seat in the portal.
-3. **Step 3 — Structured Record, Guardrails & Vernacular Export:** Populates editable mode-specific fields via a punctuation-resilient local parser or server-side Gemini AI (`POST /api/structure`), flags real-time P1/P2 clinical precautions and warehouse safety lockouts with WhatsApp escalation links, translates summaries into **Hindi, Kannada, Tamil, Telugu, or Marathi** (`POST /api/translate-summary` + offline localization) with **Play Audio** readback, and generates consolidated multi-seat **End-of-Day OPD / Shift Handover Digests** from saved Firestore logs.
+3. **Step 3 — Structured Record, Guardrails, Printable PDF & Vernacular Export:** Populates editable mode-specific fields via a punctuation-resilient local parser or server-side Gemini AI (`POST /api/structure`), flags real-time P1/P2 clinical precautions and warehouse safety lockouts with WhatsApp escalation links, translates summaries into **Hindi, Kannada, Tamil, Telugu, or Marathi** (`POST /api/translate-summary` + offline localization) with **Play Audio** readback, generates **one-click Printable Clinic Rx / Warehouse GRN Incident PDF Slips** (with A4 `@media print` and standalone `.html` download), and compiles consolidated multi-seat **End-of-Day OPD / Shift Handover Digests** from saved Firestore logs.
 
 ---
 
@@ -31,16 +31,16 @@ VoiceVault Bharat separates clinical and logistics operations into **two strictl
 
 | Portal | Role Seats | Structured Output Fields | Share Targets |
 | --- | --- | --- | --- |
-| **VoiceVault Clinic** | Doctor, Nurse, Front-Desk Coordinator | Chief Complaint, Symptoms & Vitals, Prescriptions, Lab Orders, Follow-Up Advice | Patient WhatsApp Summary, EHR JSON, Clinic Log Archive |
-| **VoiceVault Field Ops** | Shift Supervisor, Quality Inspector, Dispatch Lead | Zone / Facility, Damaged SKUs, Stock Discrepancies, Safety Hazards, Equipment Checks, Dispatch Delays | Shift Handover Note, WhatsApp Ops Chat, WMS/ERP JSON, Shift Log Archive |
+| **VoiceVault Clinic** | Doctor, Nurse, Front-Desk Coordinator | Chief Complaint, Symptoms & Vitals, Prescriptions, Lab Orders, Follow-Up Advice | Printable Outpatient Rx PDF Slip, Patient WhatsApp Summary, EHR JSON, Clinic Log Archive |
+| **VoiceVault Field Ops** | Shift Supervisor, Quality Inspector, Dispatch Lead | Zone / Facility, Damaged SKUs, Stock Discrepancies, Safety Hazards, Equipment Checks, Dispatch Delays | Printable GRN & Incident PDF Slip, Shift Handover Note, WhatsApp Ops Chat, WMS/ERP JSON, Shift Log Archive |
 
 ---
 
 ## Tech Stack
 
 - **Frontend:** React 19, TypeScript, Tailwind CSS v4, Lucide Icons, Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`)
-- **Backend:** Express (`server.ts`) with Vite middleware in development and `/api/structure` endpoint
-- **AI Structuring (Optional Enhancement):** `@google/genai` (server-side proxy using `GEMINI_API_KEY`) with deterministic offline local parser fallback
+- **Backend:** Express (`server.ts`) with Vite middleware in development and `/api/transcribe`, `/api/structure`, `/api/translate-summary` endpoints
+- **AI Transcription & Structuring:** `@google/genai` (server-side proxy using `GEMINI_API_KEY` with `gemini-3.5-transcribe` for voice notes and `gemini-2.5-flash` for structuring/translation) plus deterministic offline local parser fallback
 - **Auth & Persistence:** Firebase Authentication (Google Sign-In) + Cloud Firestore (user-isolated profiles, shared portal dictionaries, reusable snippets, and saved logs protected by hardened `firestore.rules`)
 
 ---

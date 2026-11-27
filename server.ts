@@ -10,7 +10,7 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '20mb' }));
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -265,6 +265,163 @@ app.post('/api/translate-summary', async (req, res) => {
     console.error('Gemini /api/translate-summary error:', error);
     const message =
       error instanceof Error ? error.message : 'Failed to translate summary with Gemini AI.';
+    res.status(502).json({ error: message });
+  }
+});
+
+const ALLOWED_AUDIO_MIMES: Record<string, string> = {
+  'audio/mp3': 'audio/mp3',
+  'audio/mpeg': 'audio/mp3',
+  'audio/wav': 'audio/wav',
+  'audio/x-wav': 'audio/wav',
+  'audio/wave': 'audio/wav',
+  'audio/webm': 'audio/webm',
+  'audio/ogg': 'audio/ogg',
+  'audio/mp4': 'audio/mp4',
+  'audio/m4a': 'audio/mp4',
+  'audio/x-m4a': 'audio/mp4',
+  'audio/aac': 'audio/aac',
+  'audio/flac': 'audio/flac',
+};
+
+app.post('/api/transcribe', async (req, res) => {
+  try {
+    const { audioBase64, mimeType, mode } = req.body ?? {};
+
+    if (typeof audioBase64 !== 'string' || !audioBase64.trim()) {
+      res.status(400).json({ error: 'Audio data is required.' });
+      return;
+    }
+
+    if (audioBase64.length > 15 * 1024 * 1024) {
+      res.status(400).json({ error: 'Audio file exceeds the 10 MB upload limit.' });
+      return;
+    }
+
+    const normalizedMime = ALLOWED_AUDIO_MIMES[String(mimeType || '').toLowerCase()];
+    if (!normalizedMime) {
+      res.status(400).json({
+        error: 'Unsupported audio format. Please upload MP3, WAV, M4A, OGG, or WebM audio.',
+      });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets to transcribe uploaded voice notes.',
+      });
+      return;
+    }
+
+    const contextHint =
+      mode === 'field'
+        ? 'Transcribe this Indian warehouse, logistics, and industrial field voice note verbatim. Keep English logistics terms, SKU numbers, bay names, and Romanized Hinglish phrases (e.g. bay char, maal kam hai, gadi late hai) intact without inventing details.'
+        : 'Transcribe this Indian outpatient clinic voice note verbatim. Keep English medical terms, medication brand names, dosages, lab orders, and Romanized Hinglish symptom phrases (e.g. tez bukhar, pet dard, para 650) intact without inventing details.';
+
+    const audioPart = {
+      inlineData: {
+        mimeType: normalizedMime,
+        data: audioBase64,
+      },
+    };
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.5-transcribe',
+      contents: { parts: [audioPart, { text: contextHint }] },
+    });
+
+    const transcript = (response.text ?? '').trim();
+    if (!transcript) {
+      res.status(422).json({
+        error: 'No speech could be transcribed from this audio file. Please check the recording.',
+      });
+      return;
+    }
+
+    res.json({ transcript });
+  } catch (error) {
+    console.error('Gemini /api/transcribe error:', error);
+    const message =
+      error instanceof Error ? error.message : 'Failed to transcribe uploaded voice note.';
+    res.status(502).json({ error: message });
+  }
+});
+
+app.post('/api/tts', async (req, res) => {
+  try {
+    const { text, language, mode } = req.body ?? {};
+
+    if (typeof text !== 'string' || !text.trim()) {
+      res.status(400).json({ error: 'Text is required for audio generation.' });
+      return;
+    }
+
+    const cleanedText = text.replace(/[*_`#[\]]/g, '').trim().slice(0, 2200);
+    if (!cleanedText) {
+      res.status(400).json({ error: 'Text is empty after formatting cleanup.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini API key is not configured on the server.',
+      });
+      return;
+    }
+
+    const langCode = String(language || 'en');
+    const langStyleMap: Record<string, string> = {
+      en: 'Clear, calm Indian English speaker reading instructions carefully',
+      hi: 'Warm, clear natural Indian Hindi speaker reading care instructions',
+      kn: 'Warm, clear natural Kannada speaker reading instructions carefully',
+      ta: 'Warm, clear natural Tamil speaker reading instructions carefully',
+      te: 'Warm, clear natural Telugu speaker reading instructions carefully',
+      mr: 'Warm, clear natural Marathi speaker reading instructions carefully',
+    };
+    const style = langStyleMap[langCode] || langStyleMap.en;
+    const voiceName = mode === 'field' ? 'Charon' : 'Kore';
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.8-flash-lite-tts',
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: cleanedText,
+              speechMetadata: {
+                style,
+              },
+            },
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName },
+          },
+        },
+      },
+    });
+
+    const audioBase64 =
+      response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+
+    if (!audioBase64) {
+      res.status(502).json({ error: 'Gemini TTS returned no audio data.' });
+      return;
+    }
+
+    res.json({ audioBase64, mimeType: 'audio/wav' });
+  } catch (error) {
+    console.error('Gemini /api/tts error:', error);
+    const message =
+      error instanceof Error ? error.message : 'Failed to generate regional audio readback.';
     res.status(502).json({ error: message });
   }
 });

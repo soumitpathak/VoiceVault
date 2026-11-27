@@ -409,7 +409,8 @@ export function formatSummaryText(
   mode: WorkspaceMode,
   fields: StructuredFields,
   role: string,
-  authorName: string
+  authorName: string,
+  recordRef?: string
 ): string {
   const timestamp = new Date().toLocaleString('en-IN', {
     day: '2-digit',
@@ -417,11 +418,13 @@ export function formatSummaryText(
     hour: '2-digit',
     minute: '2-digit',
   });
+  const cleanRef = recordRef?.trim();
 
   if (mode === 'clinic') {
     const c = fields as ClinicFields;
     return [
       `*Consultation Summary* (${timestamp})`,
+      ...(cleanRef ? [`*Patient Ref:* ${cleanRef}`] : []),
       `Logged by: ${authorName} (${role})`,
       '',
       `*Chief Complaint:* ${c.chiefComplaint || '—'}`,
@@ -437,6 +440,7 @@ export function formatSummaryText(
   const f = fields as FieldOpsFields;
   return [
     `[SHIFT HANDOVER LOG · ${timestamp}]`,
+    ...(cleanRef ? [`GRN / Shipment Ref: ${cleanRef}`] : []),
     `Logged by: ${authorName} (${role})`,
     `Zone / Facility: ${f.zoneFacility || '—'}`,
     `Damaged SKUs: ${f.damagedSkus || 'None'}`,
@@ -452,15 +456,20 @@ export function formatStructuredLogForCopy(
   fields: StructuredFields,
   role: string,
   authorName: string,
-  matchedCount: number
+  matchedCount: number,
+  recordRef?: string
 ): string {
   const header =
     mode === 'clinic'
       ? `VOICEVAULT BHARAT — CLINICAL CONSULTATION RECORD`
       : `VOICEVAULT BHARAT — FIELD OPERATIONS & SHIFT LOG`;
+  const cleanRef = recordRef?.trim();
 
   const lines = [
     header,
+    ...(cleanRef
+      ? [`${mode === 'clinic' ? 'Patient Ref / Token' : 'GRN / Shipment Ref'}: ${cleanRef}`]
+      : []),
     `Author: ${authorName} | Role: ${role} | Dictionary Matches: ${matchedCount}`,
     `Timestamp: ${new Date().toISOString()}`,
     '------------------------------------------------------------',
@@ -488,6 +497,35 @@ export function formatStructuredLogForCopy(
   }
 
   return lines.join('\n');
+}
+
+export function extractRecordRef(text: string, mode: WorkspaceMode): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+
+  if (mode === 'clinic') {
+    const opdMatch = trimmed.match(/\b(?:OPD|UHID|PT|TOKEN)[-\s#]?([A-Z0-9]{2,12})\b/i);
+    if (opdMatch) return `${opdMatch[0].toUpperCase().replace(/\s+/g, '-')}`;
+
+    const namedPatient = trimmed.match(
+      /\bpatient\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b/
+    );
+    if (namedPatient) {
+      const candidate = namedPatient[1].trim();
+      if (!/^(complaining|presenting|came|has|with|is|was|age|male|female)$/i.test(candidate)) {
+        return candidate;
+      }
+    }
+    return '';
+  }
+
+  const grnMatch = trimmed.match(/\b(?:GRN|AWB|PO|DN|SHIPMENT)[-\s#]?([A-Z0-9]{2,14})\b/i);
+  if (grnMatch) return grnMatch[0].toUpperCase().replace(/\s+/g, '-');
+
+  const vehicleMatch = trimmed.match(/\b([A-Z]{2}[-\s]?\d{2}[-\s]?[A-Z]{1,2}[-\s]?\d{4})\b/i);
+  if (vehicleMatch) return vehicleMatch[1].toUpperCase().replace(/\s+/g, '-');
+
+  return '';
 }
 
 export function countWords(text: string): number {

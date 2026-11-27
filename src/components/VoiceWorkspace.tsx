@@ -6,20 +6,25 @@ import {
   ClipboardCopy,
   Download,
   ExternalLink,
+  History,
   Languages,
   MessageSquareText,
   Mic,
   MicOff,
   Plus,
+  Printer,
   RotateCcw,
   Save,
+  ShieldCheck,
   Sparkles,
   Square,
+  Upload,
   Volume2,
   VolumeX,
   Wand2,
   X,
 } from 'lucide-react';
+import { PrintableSlipModal } from './PrintableSlipModal';
 import {
   CLINIC_CATEGORIES,
   CLINIC_ROLES,
@@ -30,6 +35,7 @@ import {
 import {
   countWords,
   createEmptyFields,
+  extractRecordRef,
   formatStructuredLogForCopy,
   normalizeTranscript,
   parseStructuredFieldsLocal,
@@ -100,6 +106,7 @@ const SPEECH_LOCALES = [
 type PipelineStatus =
   | 'Ready'
   | 'Listening...'
+  | 'Transcribing voice note...'
   | 'Normalizing...'
   | 'Structuring with Gemini AI...'
   | 'Structured';
@@ -123,6 +130,7 @@ interface VoiceWorkspaceProps {
   onSaveLog: (payload: {
     mode: WorkspaceMode;
     role: string;
+    recordRef?: string;
     rawTranscript: string;
     normalizedTranscript: string;
     matchedTermsCount: number;
@@ -132,7 +140,7 @@ interface VoiceWorkspaceProps {
     summaryText: string;
   }) => Promise<void>;
   onOpenDictionary: () => void;
-  onOpenLogs: () => void;
+  onOpenLogs: (filterRef?: string) => void;
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
@@ -165,12 +173,19 @@ export function VoiceWorkspace({
   const [summaryEditedManually, setSummaryEditedManually] = useState(false);
   const [isTranslating, setIsTranslating] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [isGeneratingAudio, setIsGeneratingAudio] = useState(false);
   const [isStructuringAI, setIsStructuringAI] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [copiedTarget, setCopiedTarget] = useState<'log' | 'summary' | null>(null);
   const [speechSupported, setSpeechSupported] = useState(true);
   const [lastVoiceCommand, setLastVoiceCommand] = useState<string | null>(null);
+  const [isTranscribingAudio, setIsTranscribingAudio] = useState(false);
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [showPrintModal, setShowPrintModal] = useState(false);
+  const [recordRef, setRecordRef] = useState('');
+  const [recordRefEditedManually, setRecordRefEditedManually] = useState(false);
+  const [isVerified, setIsVerified] = useState(false);
 
   // Inline quick-add dictionary state inside Step 2
   const [showQuickAdd, setShowQuickAdd] = useState(false);
@@ -183,6 +198,7 @@ export function VoiceWorkspace({
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const holdStartRef = useRef<number | null>(null);
   const isHoldCaptureRef = useRef<boolean>(false);
   const voiceCommandExecutorRef = useRef<(action: VoiceCommandAction, label: string) => void>(
@@ -226,6 +242,7 @@ export function VoiceWorkspace({
       prevModeRef.current = mode;
       stopSpeakingAloud();
       setIsSpeaking(false);
+      setIsGeneratingAudio(false);
       setRawTranscript('');
       setInterimTranscript('');
       setFields(createEmptyFields(mode));
@@ -235,6 +252,11 @@ export function VoiceWorkspace({
       setAiError(null);
       setStatus('Ready');
       setShowQuickAdd(false);
+      setUploadedFileName(null);
+      setShowPrintModal(false);
+      setRecordRef('');
+      setRecordRefEditedManually(false);
+      setIsVerified(false);
       setQuickCategory(mode === 'clinic' ? 'Medication' : 'Warehouse Zone');
     }
   }, [mode]);
@@ -246,6 +268,9 @@ export function VoiceWorkspace({
     setRawTranscript(loadedDraft.rawTranscript);
     setInterimTranscript('');
     setFields(loadedDraft.fields);
+    setRecordRef(loadedDraft.recordRef || '');
+    setRecordRefEditedManually(Boolean(loadedDraft.recordRef));
+    setIsVerified(false);
     setSummaryLang('en');
     setSummaryText(loadedDraft.summaryText);
     setSummaryEditedManually(true);
@@ -272,13 +297,49 @@ export function VoiceWorkspace({
     [combinedRaw, mode, normalization.normalizedText, fields]
   );
 
+  const hasP1Alert = useMemo(() => redFlags.some((f) => f.severity === 'P1'), [redFlags]);
+
+  const uniqueRecentRefs = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const log of recentLogs) {
+      const ref = (log.recordRef || '').trim();
+      if (!ref) continue;
+      const key = ref.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push(ref);
+    }
+    return list.slice(0, 12);
+  }, [recentLogs]);
+
+  const matchingPriorLogs = useMemo(() => {
+    const clean = recordRef.trim().toLowerCase();
+    if (!clean) return [];
+    return recentLogs.filter((l) => (l.recordRef || '').trim().toLowerCase() === clean);
+  }, [recentLogs, recordRef]);
+
+  // Auto-detect spoken OPD/Patient/GRN/Vehicle ID if user hasn't manually typed one
+  useEffect(() => {
+    if (recordRefEditedManually) return;
+    if (!combinedRaw.trim()) {
+      setRecordRef('');
+      return;
+    }
+    const detected = extractRecordRef(combinedRaw, mode);
+    if (detected) {
+      setRecordRef(detected);
+    }
+  }, [combinedRaw, mode, recordRefEditedManually]);
+
   // Automatically run local structuring when transcript, role, language, or shared dictionary changes
   useEffect(() => {
     if (!combinedRaw.trim()) {
       setFields(createEmptyFields(mode));
       setSummaryText('');
       setSummaryEditedManually(false);
-      if (!isListening) setStatus('Ready');
+      setIsVerified(false);
+      if (!isListening && !isTranscribingAudio) setStatus('Ready');
       return;
     }
 
@@ -293,10 +354,10 @@ export function VoiceWorkspace({
       setFields(parsed.fields);
       if (!summaryEditedManually) {
         setSummaryText(
-          formatLocalizedSummaryLocal(mode, parsed.fields, role, authorName, summaryLang)
+          formatLocalizedSummaryLocal(mode, parsed.fields, role, authorName, summaryLang, recordRef)
         );
       }
-      if (!isListening) {
+      if (!isListening && !isTranscribingAudio) {
         setStatus('Structured');
       }
     }
@@ -309,8 +370,10 @@ export function VoiceWorkspace({
     authorName,
     engine,
     isListening,
+    isTranscribingAudio,
     summaryEditedManually,
     summaryLang,
+    recordRef,
   ]);
 
   const translateSummaryWithGemini = useCallback(
@@ -353,6 +416,7 @@ export function VoiceWorkspace({
     async (nextLang: SummaryLanguageCode) => {
       stopSpeakingAloud();
       setIsSpeaking(false);
+      setIsGeneratingAudio(false);
       setSummaryLang(nextLang);
       setSummaryEditedManually(false);
 
@@ -363,22 +427,40 @@ export function VoiceWorkspace({
         fields,
         role,
         authorName,
-        nextLang
+        nextLang,
+        recordRef
       );
       setSummaryText(instantLocalized);
 
       if (nextLang !== 'en' && geminiAvailable) {
-        const englishBase = formatLocalizedSummaryLocal(mode, fields, role, authorName, 'en');
+        const englishBase = formatLocalizedSummaryLocal(
+          mode,
+          fields,
+          role,
+          authorName,
+          'en',
+          recordRef
+        );
         await translateSummaryWithGemini(nextLang, englishBase);
       }
     },
-    [combinedRaw, mode, fields, role, authorName, geminiAvailable, translateSummaryWithGemini]
+    [
+      combinedRaw,
+      mode,
+      fields,
+      role,
+      authorName,
+      recordRef,
+      geminiAvailable,
+      translateSummaryWithGemini,
+    ]
   );
 
   const handleToggleAudioReadback = useCallback(() => {
-    if (isSpeaking) {
+    if (isSpeaking || isGeneratingAudio) {
       stopSpeakingAloud();
       setIsSpeaking(false);
+      setIsGeneratingAudio(false);
       return;
     }
     if (!summaryText.trim()) {
@@ -388,14 +470,26 @@ export function VoiceWorkspace({
     speakSummaryAloud(
       summaryText,
       summaryLang,
-      () => setIsSpeaking(true),
-      () => setIsSpeaking(false),
+      () => {
+        setIsGeneratingAudio(false);
+        setIsSpeaking(true);
+      },
+      () => {
+        setIsGeneratingAudio(false);
+        setIsSpeaking(false);
+      },
       (msg) => {
+        setIsGeneratingAudio(false);
         setIsSpeaking(false);
         onToast(msg, 'error');
+      },
+      {
+        mode,
+        preferServerTts: geminiAvailable !== false,
+        onLoading: () => setIsGeneratingAudio(true),
       }
     );
-  }, [isSpeaking, summaryText, summaryLang, onToast]);
+  }, [isSpeaking, isGeneratingAudio, summaryText, summaryLang, mode, geminiAvailable, onToast]);
 
   const runGeminiStructuring = useCallback(
     async (textToParse?: string) => {
@@ -431,12 +525,13 @@ export function VoiceWorkspace({
         }
         setFields(data.fields);
         const englishSummary =
-          data.summaryText || formatLocalizedSummaryLocal(mode, data.fields, role, authorName, 'en');
+          data.summaryText ||
+          formatLocalizedSummaryLocal(mode, data.fields, role, authorName, 'en', recordRef);
         if (summaryLang === 'en') {
           setSummaryText(englishSummary);
         } else {
           setSummaryText(
-            formatLocalizedSummaryLocal(mode, data.fields, role, authorName, summaryLang)
+            formatLocalizedSummaryLocal(mode, data.fields, role, authorName, summaryLang, recordRef)
           );
           await translateSummaryWithGemini(summaryLang, englishSummary);
         }
@@ -459,6 +554,7 @@ export function VoiceWorkspace({
       mode,
       role,
       authorName,
+      recordRef,
       terms,
       snippets,
       summaryLang,
@@ -490,7 +586,8 @@ export function VoiceWorkspace({
       fields,
       role,
       authorName,
-      normalization.matches.length
+      normalization.matches.length,
+      recordRef
     );
     try {
       await navigator.clipboard.writeText(text);
@@ -500,7 +597,7 @@ export function VoiceWorkspace({
     } catch {
       onToast('Clipboard access failed in this browser context.', 'error');
     }
-  }, [combinedRaw, mode, fields, role, authorName, normalization.matches.length, onToast]);
+  }, [combinedRaw, mode, fields, role, authorName, normalization.matches.length, recordRef, onToast]);
 
   const handleCopySummary = useCallback(async () => {
     if (!summaryText.trim()) {
@@ -524,6 +621,7 @@ export function VoiceWorkspace({
     stopListening();
     stopSpeakingAloud();
     setIsSpeaking(false);
+    setIsGeneratingAudio(false);
     setRawTranscript('');
     setInterimTranscript('');
     setFields(createEmptyFields(mode));
@@ -531,6 +629,10 @@ export function VoiceWorkspace({
     setSummaryText('');
     setSummaryEditedManually(false);
     setAiError(null);
+    setUploadedFileName(null);
+    setRecordRef('');
+    setRecordRefEditedManually(false);
+    setIsVerified(false);
     setStatus('Ready');
   }, [mode, stopListening]);
 
@@ -539,11 +641,21 @@ export function VoiceWorkspace({
       onToast('Capture or dictate a note before saving.', 'info');
       return;
     }
+    if (hasP1Alert && !isVerified) {
+      onToast(
+        isClinic
+          ? 'Please confirm clinician review below before saving a P1-flagged record.'
+          : 'Please confirm supervisor safety verification below before saving a P1-flagged log.',
+        'error'
+      );
+      return;
+    }
     setIsSaving(true);
     try {
       await onSaveLog({
         mode,
         role,
+        recordRef: recordRef.trim() || undefined,
         rawTranscript: combinedRaw.trim(),
         normalizedTranscript: normalization.normalizedText || combinedRaw.trim(),
         matchedTermsCount: normalization.matches.length,
@@ -565,9 +677,12 @@ export function VoiceWorkspace({
     }
   }, [
     combinedRaw,
+    hasP1Alert,
+    isVerified,
     onSaveLog,
     mode,
     role,
+    recordRef,
     normalization.normalizedText,
     normalization.matches.length,
     wordCount,
@@ -768,6 +883,8 @@ export function VoiceWorkspace({
       portal: isClinic ? 'Outpatient Clinic' : 'Warehouse & Field Ops',
       role,
       author: authorName,
+      recordRef: recordRef.trim() || null,
+      verifiedByAuthor: isVerified,
       summaryLanguage: summaryLang,
       timestamp: new Date().toISOString(),
       wordCount,
@@ -821,10 +938,13 @@ export function VoiceWorkspace({
   }, [toggleListening, handleCopyStructuredLog]);
 
   const handleFieldChange = (key: string, value: string) => {
+    setIsVerified(false);
     setFields((prev) => {
       const updated = { ...prev, [key]: value } as StructuredFields;
       if (!summaryEditedManually) {
-        setSummaryText(formatLocalizedSummaryLocal(mode, updated, role, authorName, summaryLang));
+        setSummaryText(
+          formatLocalizedSummaryLocal(mode, updated, role, authorName, summaryLang, recordRef)
+        );
       }
       return updated;
     });
@@ -834,15 +954,101 @@ export function VoiceWorkspace({
     if (isListening) stopListening();
     stopSpeakingAloud();
     setIsSpeaking(false);
+    setIsGeneratingAudio(false);
     onRoleChange(presetRole);
     setSummaryLang('en');
     setSummaryEditedManually(false);
+    setIsVerified(false);
     setAiError(null);
     setRawTranscript(presetTranscript);
     if (engine === 'gemini') {
       runGeminiStructuring(presetTranscript);
     } else {
       onToast(`Loaded ${presetRole} sample transcript.`, 'info');
+    }
+  };
+
+  const handleVoiceNoteUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.size > 10 * 1024 * 1024) {
+      onToast('Audio file exceeds 10 MB limit. Upload a shorter WhatsApp voice note.', 'error');
+      e.target.value = '';
+      return;
+    }
+
+    if (isListening) stopListening();
+    stopSpeakingAloud();
+    setIsSpeaking(false);
+
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    const extMimeMap: Record<string, string> = {
+      mp3: 'audio/mp3',
+      wav: 'audio/wav',
+      m4a: 'audio/mp4',
+      mp4: 'audio/mp4',
+      ogg: 'audio/ogg',
+      opus: 'audio/ogg',
+      webm: 'audio/webm',
+      aac: 'audio/aac',
+      flac: 'audio/flac',
+    };
+    const mimeType =
+      file.type && file.type.startsWith('audio/')
+        ? file.type
+        : extMimeMap[ext] || 'audio/mp3';
+
+    setIsTranscribingAudio(true);
+    setUploadedFileName(file.name);
+    setAiError(null);
+    setStatus('Transcribing voice note...');
+
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Could not read audio file.'));
+        reader.readAsDataURL(file);
+      });
+
+      const base64Idx = dataUrl.indexOf(',');
+      const audioBase64 = base64Idx >= 0 ? dataUrl.slice(base64Idx + 1) : dataUrl;
+
+      const res = await fetch('/api/transcribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ audioBase64, mimeType, mode }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Voice note transcription failed.');
+      }
+
+      const transcript = typeof data.transcript === 'string' ? data.transcript.trim() : '';
+      if (!transcript) {
+        throw new Error('No speech was detected in the uploaded voice note.');
+      }
+
+      setRawTranscript(transcript);
+      setInterimTranscript('');
+      setSummaryEditedManually(false);
+
+      if (engine === 'gemini') {
+        await runGeminiStructuring(transcript);
+      } else {
+        setStatus('Structured');
+      }
+      onToast('Voice note transcribed and normalized.', 'success');
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to transcribe uploaded audio file.';
+      setAiError(msg);
+      setStatus('Ready');
+      onToast(msg, 'error');
+    } finally {
+      setIsTranscribingAudio(false);
+      e.target.value = '';
     }
   };
 
@@ -1093,6 +1299,33 @@ export function VoiceWorkspace({
                     }
                   />
                 ))}
+              </div>
+
+              {/* Voice Note Upload (WhatsApp / Field Audio) */}
+              <div className="space-y-1.5">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="audio/*,.mp3,.wav,.m4a,.ogg,.webm,.aac,.flac"
+                  onChange={handleVoiceNoteUpload}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={isTranscribingAudio}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
+                  {isTranscribingAudio
+                    ? 'Transcribing voice note...'
+                    : 'Upload Voice Note (.mp3 / .wav / .m4a)'}
+                </button>
+                {uploadedFileName && (
+                  <p className="text-[11px] text-slate-500 truncate text-center">
+                    Audio: {uploadedFileName}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1438,6 +1671,26 @@ export function VoiceWorkspace({
             </button>
             <button
               type="button"
+              onClick={() => {
+                if (hasP1Alert && !isVerified) {
+                  onToast(
+                    isClinic
+                      ? 'Confirm clinician review below before printing a P1-flagged Rx slip.'
+                      : 'Confirm supervisor verification below before printing a P1-flagged incident slip.',
+                    'error'
+                  );
+                  return;
+                }
+                setShowPrintModal(true);
+              }}
+              disabled={!combinedRaw.trim()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-900 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              {isClinic ? 'Print Rx PDF' : 'Print Incident PDF'}
+            </button>
+            <button
+              type="button"
               onClick={handleSave}
               disabled={isSaving || !combinedRaw.trim()}
               className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white rounded-lg disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${accentPrimaryBg}`}
@@ -1445,6 +1698,87 @@ export function VoiceWorkspace({
               <Save className="w-3.5 h-3.5" />
               {isSaving ? 'Saving...' : isClinic ? 'Save to Clinic Log' : 'Save to Shift Log'}
             </button>
+          </div>
+        </div>
+
+        {/* Patient Ref / GRN Continuity Strip + Verification Gate */}
+        <div className="mt-5 grid grid-cols-1 lg:grid-cols-12 gap-4 items-center p-4 rounded-xl bg-slate-50 border border-slate-200">
+          <div className="lg:col-span-6 space-y-1.5">
+            <label htmlFor="record-ref-input" className="block text-xs font-medium text-slate-700">
+              {isClinic
+                ? 'Patient Ref / OPD Token (links repeat visits)'
+                : 'GRN / Shipment / Vehicle ID (links shift handoffs)'}
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                id="record-ref-input"
+                type="text"
+                list="recent-record-refs"
+                maxLength={100}
+                value={recordRef}
+                onChange={(e) => {
+                  setRecordRefEditedManually(true);
+                  setRecordRef(e.target.value);
+                  setSummaryEditedManually(false);
+                }}
+                placeholder={
+                  isClinic
+                    ? 'e.g. OPD-1042 · Ramesh K.'
+                    : 'e.g. GRN-8821 · MH-04-DK-4412'
+                }
+                className="flex-1 px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-400"
+              />
+              <datalist id="recent-record-refs">
+                {uniqueRecentRefs.map((ref) => (
+                  <option key={ref} value={ref} />
+                ))}
+              </datalist>
+            </div>
+            {matchingPriorLogs.length > 0 && (
+              <div className="flex items-center gap-2 text-xs text-slate-600">
+                <History className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <span>
+                  {matchingPriorLogs.length}{' '}
+                  {matchingPriorLogs.length === 1 ? 'prior record' : 'prior records'} on file for{' '}
+                  <span className="font-mono font-medium text-slate-900">{recordRef.trim()}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onOpenLogs(recordRef.trim())}
+                  className={`font-medium underline cursor-pointer whitespace-nowrap ${accentText}`}
+                >
+                  View timeline
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="lg:col-span-6 lg:border-l lg:border-slate-200 lg:pl-4">
+            <label
+              className={`flex items-start gap-2.5 text-xs cursor-pointer select-none ${
+                hasP1Alert && !isVerified ? 'text-red-900 font-medium' : 'text-slate-700'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={isVerified}
+                onChange={(e) => setIsVerified(e.target.checked)}
+                disabled={!combinedRaw.trim()}
+                className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-0 cursor-pointer"
+              />
+              <span>
+                <span className="inline-flex items-center gap-1 font-semibold text-slate-900">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  {isClinic ? 'Clinician Review Sign-Off' : 'Supervisor Safety Verification'}
+                </span>
+                <span className="block mt-0.5 text-slate-600 font-normal">
+                  {isClinic
+                    ? 'I have verified extracted dosages, vitals, and negation-checked precautions prior to dispensing.'
+                    : 'I have verified SKU counts, manifest variance, and safety lockout status prior to sign-off.'}
+                  {hasP1Alert && !isVerified ? ' (Required for P1 records)' : ''}
+                </span>
+              </span>
+            </label>
           </div>
         </div>
 
@@ -1604,7 +1938,12 @@ export function VoiceWorkspace({
                     : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                 }`}
               >
-                {isSpeaking ? (
+                {isGeneratingAudio ? (
+                  <>
+                    <Volume2 className="w-3.5 h-3.5" />
+                    Generating Audio...
+                  </>
+                ) : isSpeaking ? (
                   <>
                     <VolumeX className="w-3.5 h-3.5" />
                     Stop Audio
@@ -1671,7 +2010,14 @@ export function VoiceWorkspace({
                   onClick={() => {
                     setSummaryEditedManually(false);
                     setSummaryText(
-                      formatLocalizedSummaryLocal(mode, fields, role, authorName, summaryLang)
+                      formatLocalizedSummaryLocal(
+                        mode,
+                        fields,
+                        role,
+                        authorName,
+                        summaryLang,
+                        recordRef
+                      )
                     );
                   }}
                   className="text-slate-600 hover:text-slate-900 underline cursor-pointer whitespace-nowrap"
@@ -1697,7 +2043,7 @@ export function VoiceWorkspace({
           </div>
           <button
             type="button"
-            onClick={onOpenLogs}
+            onClick={() => onOpenLogs()}
             className="text-xs font-medium text-slate-700 hover:text-slate-900 underline cursor-pointer whitespace-nowrap"
           >
             View all &amp; Shift Digest ({recentLogs.length})
@@ -1722,6 +2068,7 @@ export function VoiceWorkspace({
                       : (log.fields as FieldOpsFields).zoneFacility || log.rawTranscript}
                   </p>
                   <p className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
+                    {log.recordRef ? `${log.recordRef} · ` : ''}
                     {log.role} · {log.wordCount} words · {log.matchedTermsCount} matches ·{' '}
                     {log.createdAt
                       ? log.createdAt.toLocaleString('en-IN', {
@@ -1748,6 +2095,20 @@ export function VoiceWorkspace({
           </div>
         )}
       </section>
+
+      {showPrintModal && (
+        <PrintableSlipModal
+          mode={mode}
+          role={role}
+          authorName={authorName}
+          recordRef={recordRef}
+          verifiedByAuthor={isVerified}
+          fields={fields}
+          summaryText={summaryText}
+          redFlags={redFlags}
+          onClose={() => setShowPrintModal(false)}
+        />
+      )}
     </div>
   );
 }

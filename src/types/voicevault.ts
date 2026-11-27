@@ -75,6 +75,7 @@ export interface VoiceLog {
   ownerId: string;
   mode: WorkspaceMode;
   role: string;
+  recordRef?: string;
   rawTranscript: string;
   normalizedTranscript: string;
   matchedTermsCount: number;
