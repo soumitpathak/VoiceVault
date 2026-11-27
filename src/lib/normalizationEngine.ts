@@ -508,7 +508,7 @@ export function extractRecordRef(text: string, mode: WorkspaceMode): string {
     if (opdMatch) return `${opdMatch[0].toUpperCase().replace(/\s+/g, '-')}`;
 
     const namedPatient = trimmed.match(
-      /\bpatient\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b/
+      /\b[Pp]atient\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b/
     );
     if (namedPatient) {
       const candidate = namedPatient[1].trim();

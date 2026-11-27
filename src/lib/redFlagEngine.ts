@@ -13,7 +13,7 @@ const PRE_NEGATION_RE =
   /\b(?:no|not|none|nil|denies|denied|without|negative\s+for|ruled\s+out|stopped|discontinued|avoid|avoided|avoiding|resolved|absent|free\s+of|zero|nahi|nahin|band\s+kar\s+di|band\s+kiya)\b(?:\s+[a-z0-9/-]+){0,5}\s*$/i;
 
 const POST_NEGATION_RE =
-  /^\s*(?:is\s+|are\s+|was\s+|were\s+|came\s+back\s+|test\s+)?(?:negative|ruled\s+out|absent|resolved|cleared|fixed|normal|none|nil|not\s+found|not\s+detected)\b/i;
+  /^\s*(?:[a-z0-9/-]+\s+){0,3}(?:negative|ruled\s+out|absent|resolved|cleared|fixed|normal|none|nil|not\s+found|not\s+detected|verified|intact)\b/i;
 
 /**
  * Returns the first affirmative (non-negated) match of `pattern` in `text`.
@@ -35,7 +35,7 @@ function findAffirmativeMatch(text: string, pattern: RegExp): RegExpExecArray | 
       continue;
     }
 
-    const rawAfter = text.slice(end, Math.min(text.length, end + 32));
+    const rawAfter = text.slice(end, Math.min(text.length, end + 42));
     const clauseAfter = rawAfter.split(/[.;!?\n·,]/)[0] || '';
     if (POST_NEGATION_RE.test(clauseAfter)) {
       continue;
@@ -129,10 +129,10 @@ export function detectRedFlags(
   // Field Ops Mode (negation-aware)
   const f = fields as FieldOpsFields;
 
-  // P1: Active safety / equipment hazard
+  // P1: Active safety / equipment hazard (excludes routine 'fire extinguisher seal verified')
   const safetyMatch = findAffirmativeMatch(
     combined,
-    /\b(hydraulic(?:\s+oil)?\s+leak|hydraulic|oil\s+leak|leak|spill|fire|smoke|electrical|injury|safety hazard|lockout|unsafe|exposed wire|collapsed rack)\b/i
+    /\b(hydraulic(?:\s+oil)?\s+leak|hydraulic|oil\s+leak|leak|spill|fire(?!\s+(?:extinguisher|exit|drill|safety\s+check|alarm\s+check))|smoke|electrical|injury|safety hazard|lockout|unsafe|exposed wire|collapsed rack)\b/i
   );
   if (safetyMatch) {
     alerts.push({

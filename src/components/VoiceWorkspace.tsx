@@ -327,9 +327,7 @@ export function VoiceWorkspace({
       return;
     }
     const detected = extractRecordRef(combinedRaw, mode);
-    if (detected) {
-      setRecordRef(detected);
-    }
+    setRecordRef(detected);
   }, [combinedRaw, mode, recordRefEditedManually]);
 
   // Automatically run local structuring when transcript, role, language, or shared dictionary changes
@@ -958,6 +956,8 @@ export function VoiceWorkspace({
     onRoleChange(presetRole);
     setSummaryLang('en');
     setSummaryEditedManually(false);
+    setRecordRefEditedManually(false);
+    setRecordRef(extractRecordRef(presetTranscript, mode));
     setIsVerified(false);
     setAiError(null);
     setRawTranscript(presetTranscript);

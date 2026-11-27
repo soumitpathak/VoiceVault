@@ -202,13 +202,22 @@ export const DEMO_PRESETS: DemoPreset[] = [
       'Walk-in patient with pet dard and acidity since morning, no fever. Started Pan 40 before meals, referred to Dr. Rao, apply gastric advice for diet and hydration.',
   },
   {
+    id: 'preset_clinic_frontdesk',
+    mode: 'clinic',
+    role: 'Front-Desk Coordinator',
+    title: 'OPD Follow-Up & Lab Check-In',
+    languageHint: 'Hinglish + Front Desk',
+    transcript:
+      'OPD-1042 follow-up check-in: patient reports no fever today, Dengue NS1 negative, CBC lab test report collected at counter, scheduled review with Dr. Rao after meals.',
+  },
+  {
     id: 'preset_field_supervisor',
     mode: 'field',
     role: 'Shift Supervisor',
     title: 'Bay-04 Inbound & Hazard',
     languageHint: 'Hinglish + Warehouse',
     transcript:
-      'Walkthrough at bay char: 14 units of sku 902 arrived with torn outer cartons, maal kam hai by 6 boxes against manifest. Forklift 2 hydraulic leak spotted—mark as safety hazard and trigger safety lockout. Also gadi late hai from Bhiwandi hub by 90 minutes, add to shift handover note.',
+      'GRN-8821 walkthrough at bay char: 14 units of sku 902 arrived with torn outer cartons, maal kam hai by 6 boxes against manifest. Forklift 2 hydraulic leak spotted—mark as safety hazard and trigger safety lockout. Also gadi late hai from Bhiwandi hub by 90 minutes, add to shift handover note.',
   },
   {
     id: 'preset_field_inspector',
@@ -218,6 +227,15 @@ export const DEMO_PRESETS: DemoPreset[] = [
     languageHint: 'English + Field Ops',
     transcript:
       'Completed standard bay check at Cold Storage Zone B, temperature log normal at 4 degrees, zero damaged SKUs, ready for evening dispatch.',
+  },
+  {
+    id: 'preset_field_dispatch',
+    mode: 'field',
+    role: 'Dispatch Lead',
+    title: 'Outbound Fleet & Hub Delay',
+    languageHint: 'Hinglish + Dispatch',
+    transcript:
+      'Vehicle MH-04-DK-4412 at bay char cleared for loading after standard bay check, zero damaged SKUs, however gadi late hai from Bhiwandi hub by 90 minutes for second trip.',
   },
 ];
 

@@ -12,19 +12,43 @@ const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: '20mb' }));
 
-function getGeminiClient(): GoogleGenAI | null {
+function getGeminiClient(apiVersion?: 'v1beta'): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return null;
   }
   return new GoogleGenAI({
     apiKey,
+    ...(apiVersion ? { apiVersion } : {}),
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
       },
     },
   });
+}
+
+function isTransientUnavailable(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('high demand');
+}
+
+async function generateWithFallback(
+  ai: GoogleGenAI,
+  params: Parameters<GoogleGenAI['models']['generateContent']>[0]
+) {
+  try {
+    return await ai.models.generateContent(params);
+  } catch (err) {
+    if (isTransientUnavailable(err) && params.model === 'gemini-4-hydrogen') {
+      await new Promise((r) => setTimeout(r, 450));
+      return await ai.models.generateContent({
+        ...params,
+        model: 'gemini-3.1-flash-lite',
+      });
+    }
+    throw err;
+  }
 }
 
 app.get('/api/health', (_req, res) => {
@@ -69,7 +93,7 @@ app.post('/api/structure', async (req, res) => {
     const safeRaw = typeof rawTranscript === 'string' ? rawTranscript.slice(0, 4000) : normalizedTranscript;
 
     if (mode === 'clinic') {
-      const response = await ai.models.generateContent({
+      const response = await generateWithFallback(ai, {
         model: 'gemini-4-hydrogen',
         contents: `Role: ${safeRole}\nAuthor: ${safeAuthor}\nRaw Spoken Transcript: ${safeRaw}\nDictionary-Normalized Transcript: ${normalizedTranscript}`,
         config: {
@@ -131,7 +155,7 @@ app.post('/api/structure', async (req, res) => {
       return;
     }
 
-    const response = await ai.models.generateContent({
+    const response = await generateWithFallback(ai, {
       model: 'gemini-4-hydrogen',
       contents: `Role: ${safeRole}\nAuthor: ${safeAuthor}\nRaw Spoken Transcript: ${safeRaw}\nDictionary-Normalized Transcript: ${normalizedTranscript}`,
       config: {
@@ -246,7 +270,7 @@ app.post('/api/translate-summary', async (req, res) => {
         ? 'Indian warehouse, logistics, and shift operations handover log for supervisors and truck drivers'
         : 'Indian outpatient clinic consultation summary sent to a patient on WhatsApp';
 
-    const response = await ai.models.generateContent({
+    const response = await generateWithFallback(ai, {
       model: 'gemini-4-hydrogen',
       contents: `Translate the following ${domainContext} into ${langLabel}. Keep exact medication names (like Paracetamol 650mg / Dolo 650), lab test names (like Dengue NS1, CBC), SKU codes (like SKU-WH-902), and bay numbers accurate and clearly readable while making all instructions natural and polite. Preserve WhatsApp *bold* formatting and line breaks. Return ONLY the translated text.\n\n${summaryText}`,
       config: {
@@ -306,7 +330,7 @@ app.post('/api/transcribe', async (req, res) => {
       return;
     }
 
-    const ai = getGeminiClient();
+    const ai = getGeminiClient('v1beta');
     if (!ai) {
       res.status(503).json({
         error:
@@ -327,10 +351,23 @@ app.post('/api/transcribe', async (req, res) => {
       },
     };
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.5-transcribe',
-      contents: { parts: [audioPart, { text: contextHint }] },
-    });
+    let response;
+    try {
+      response = await ai.models.generateContent({
+        model: 'gemini-3.5-transcribe',
+        contents: { parts: [audioPart, { text: contextHint }] },
+      });
+    } catch (err) {
+      if (isTransientUnavailable(err)) {
+        await new Promise((r) => setTimeout(r, 450));
+        response = await ai.models.generateContent({
+          model: 'gemini-3.1-flash-lite',
+          contents: { parts: [audioPart, { text: contextHint }] },
+        });
+      } else {
+        throw err;
+      }
+    }
 
     const transcript = (response.text ?? '').trim();
     if (!transcript) {
@@ -364,7 +401,7 @@ app.post('/api/tts', async (req, res) => {
       return;
     }
 
-    const ai = getGeminiClient();
+    const ai = getGeminiClient('v1beta');
     if (!ai) {
       res.status(503).json({
         error: 'Gemini API key is not configured on the server.',
