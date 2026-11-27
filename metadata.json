@@ -1,0 +1,6 @@
+{
+  "name": "VoiceVault Bharat",
+  "description": "Voice-first documentation and structured logging workspace for Indian private outpatient clinics and warehouse, logistics, and industrial field teams.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

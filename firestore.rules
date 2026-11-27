@@ -1,0 +1,378 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function isValidMode(mode) {
+      return mode is string && (mode == 'clinic' || mode == 'field');
+    }
+
+    function isValidCategory(category) {
+      return category is string && (
+        category == 'Medication' ||
+        category == 'Diagnosis' ||
+        category == 'Symptom' ||
+        category == 'Warehouse Zone' ||
+        category == 'SKU Format' ||
+        category == 'Ops Status'
+      );
+    }
+
+    // Validation Blueprints (Anti-Update-Gap)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'preferredMode',
+          'preferredRole',
+          'seededDefaults',
+          'totalWordsLogged',
+          'totalLogsCount',
+          'totalMatchedTerms',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'preferredMode',
+          'preferredRole',
+          'seededDefaults',
+          'totalWordsLogged',
+          'totalLogsCount',
+          'totalMatchedTerms',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 100 &&
+        isValidMode(data.preferredMode) &&
+        data.preferredRole is string &&
+        data.preferredRole.size() >= 1 &&
+        data.preferredRole.size() <= 60 &&
+        data.seededDefaults is bool &&
+        data.totalWordsLogged is number &&
+        data.totalWordsLogged >= 0 &&
+        data.totalWordsLogged <= 100000000 &&
+        data.totalLogsCount is number &&
+        data.totalLogsCount >= 0 &&
+        data.totalLogsCount <= 1000000 &&
+        data.totalMatchedTerms is number &&
+        data.totalMatchedTerms >= 0 &&
+        data.totalMatchedTerms <= 10000000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDictionaryTerm(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'canonical',
+          'category',
+          'mode',
+          'aliases',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'canonical',
+          'category',
+          'mode',
+          'aliases',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.canonical is string &&
+        data.canonical.size() >= 1 &&
+        data.canonical.size() <= 120 &&
+        isValidCategory(data.category) &&
+        isValidMode(data.mode) &&
+        data.aliases is list &&
+        data.aliases.size() >= 1 &&
+        data.aliases.size() <= 15 &&
+        data.aliases[0] is string &&
+        data.aliases[0].size() >= 1 &&
+        data.aliases[0].size() <= 80 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTeamSnippet(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'trigger',
+          'expansion',
+          'mode',
+          'category',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'trigger',
+          'expansion',
+          'mode',
+          'category',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.trigger is string &&
+        data.trigger.size() >= 1 &&
+        data.trigger.size() <= 100 &&
+        data.expansion is string &&
+        data.expansion.size() >= 1 &&
+        data.expansion.size() <= 800 &&
+        isValidMode(data.mode) &&
+        data.category is string &&
+        data.category.size() >= 1 &&
+        data.category.size() <= 60 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClinicFields(fields) {
+      return fields is map &&
+        fields.keys().hasAll([
+          'chiefComplaint',
+          'symptoms',
+          'prescriptions',
+          'labOrders',
+          'followUpAdvice'
+        ]) &&
+        fields.keys().hasOnly([
+          'chiefComplaint',
+          'symptoms',
+          'prescriptions',
+          'labOrders',
+          'followUpAdvice'
+        ]) &&
+        fields.chiefComplaint is string && fields.chiefComplaint.size() <= 600 &&
+        fields.symptoms is string && fields.symptoms.size() <= 800 &&
+        fields.prescriptions is string && fields.prescriptions.size() <= 1000 &&
+        fields.labOrders is string && fields.labOrders.size() <= 600 &&
+        fields.followUpAdvice is string && fields.followUpAdvice.size() <= 1200;
+    }
+
+    function isValidFieldOpsFields(fields) {
+      return fields is map &&
+        fields.keys().hasAll([
+          'zoneFacility',
+          'damagedSkus',
+          'stockDiscrepancies',
+          'safetyHazards',
+          'equipmentChecks',
+          'dispatchDelays'
+        ]) &&
+        fields.keys().hasOnly([
+          'zoneFacility',
+          'damagedSkus',
+          'stockDiscrepancies',
+          'safetyHazards',
+          'equipmentChecks',
+          'dispatchDelays'
+        ]) &&
+        fields.zoneFacility is string && fields.zoneFacility.size() <= 400 &&
+        fields.damagedSkus is string && fields.damagedSkus.size() <= 800 &&
+        fields.stockDiscrepancies is string && fields.stockDiscrepancies.size() <= 800 &&
+        fields.safetyHazards is string && fields.safetyHazards.size() <= 800 &&
+        fields.equipmentChecks is string && fields.equipmentChecks.size() <= 800 &&
+        fields.dispatchDelays is string && fields.dispatchDelays.size() <= 800;
+    }
+
+    function isValidVoiceLog(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'mode',
+          'role',
+          'rawTranscript',
+          'normalizedTranscript',
+          'matchedTermsCount',
+          'wordCount',
+          'engine',
+          'fields',
+          'summaryText',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'mode',
+          'role',
+          'rawTranscript',
+          'normalizedTranscript',
+          'matchedTermsCount',
+          'wordCount',
+          'engine',
+          'fields',
+          'summaryText',
+          'createdAt'
+        ]) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidMode(data.mode) &&
+        data.role is string &&
+        data.role.size() >= 1 &&
+        data.role.size() <= 60 &&
+        data.rawTranscript is string &&
+        data.rawTranscript.size() >= 1 &&
+        data.rawTranscript.size() <= 4000 &&
+        data.normalizedTranscript is string &&
+        data.normalizedTranscript.size() >= 1 &&
+        data.normalizedTranscript.size() <= 5000 &&
+        data.matchedTermsCount is number &&
+        data.matchedTermsCount >= 0 &&
+        data.matchedTermsCount <= 500 &&
+        data.wordCount is number &&
+        data.wordCount >= 0 &&
+        data.wordCount <= 2000 &&
+        data.engine is string &&
+        (data.engine == 'local' || data.engine == 'gemini') &&
+        ((data.mode == 'clinic' && isValidClinicFields(data.fields)) ||
+         (data.mode == 'field' && isValidFieldOpsFields(data.fields))) &&
+        data.summaryText is string &&
+        data.summaryText.size() <= 3000 &&
+        data.createdAt is timestamp;
+    }
+
+    // Collection 1: /users/{userId}
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['preferredMode', 'preferredRole', 'displayName', 'updatedAt']) ||
+          (existing().seededDefaults == false &&
+           incoming().seededDefaults == true &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['seededDefaults', 'updatedAt'])) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['totalWordsLogged', 'totalLogsCount', 'totalMatchedTerms', 'updatedAt'])
+        );
+
+      allow delete: if false;
+
+      // Collection 2: /users/{userId}/dictionary/{termId}
+      match /dictionary/{termId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(termId) && parentUserExists(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(termId) &&
+          isValidDictionaryTerm(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          parentUserExists(userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(termId) &&
+          isValidDictionaryTerm(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['canonical', 'category', 'mode', 'aliases', 'updatedAt']) &&
+          parentUserExists(userId);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(termId) && parentUserExists(userId);
+      }
+
+      // Collection 3: /users/{userId}/snippets/{snippetId}
+      match /snippets/{snippetId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(snippetId) && parentUserExists(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(snippetId) &&
+          isValidTeamSnippet(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          parentUserExists(userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(snippetId) &&
+          isValidTeamSnippet(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['trigger', 'expansion', 'mode', 'category', 'updatedAt']) &&
+          parentUserExists(userId);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(snippetId) && parentUserExists(userId);
+      }
+
+      // Collection 4: /users/{userId}/logs/{logId}
+      match /logs/{logId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(logId) && parentUserExists(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(logId) &&
+          isValidVoiceLog(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          parentUserExists(userId);
+
+        allow update: if false;
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(logId) && parentUserExists(userId);
+      }
+    }
+  }
+}

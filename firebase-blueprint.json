@@ -1,0 +1,245 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Personalized workspace preferences and aggregate voice-logging metrics for an authenticated user (PII-isolated: no email or phone stored).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "preferredMode": {
+          "type": "string",
+          "enum": ["clinic", "field"]
+        },
+        "preferredRole": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "seededDefaults": {
+          "type": "boolean"
+        },
+        "totalWordsLogged": {
+          "type": "number"
+        },
+        "totalLogsCount": {
+          "type": "number"
+        },
+        "totalMatchedTerms": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "preferredMode",
+        "preferredRole",
+        "seededDefaults",
+        "totalWordsLogged",
+        "totalLogsCount",
+        "totalMatchedTerms",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DictionaryTerm": {
+      "title": "DictionaryTerm",
+      "description": "A canonical domain term with spoken Hinglish or regional aliases used during voice normalization.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "canonical": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Medication",
+            "Diagnosis",
+            "Symptom",
+            "Warehouse Zone",
+            "SKU Format",
+            "Ops Status"
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["clinic", "field"]
+        },
+        "aliases": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "canonical",
+        "category",
+        "mode",
+        "aliases",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TeamSnippet": {
+      "title": "TeamSnippet",
+      "description": "A reusable trigger phrase that expands into standardized clinical advice or shift checklist instructions.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "trigger": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "expansion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 800
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["clinic", "field"]
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "trigger",
+        "expansion",
+        "mode",
+        "category",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VoiceLog": {
+      "title": "VoiceLog",
+      "description": "A saved structured consultation note or warehouse/field inspection record captured via voice or dictation.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["clinic", "field"]
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "rawTranscript": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "normalizedTranscript": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000
+        },
+        "matchedTermsCount": {
+          "type": "number"
+        },
+        "wordCount": {
+          "type": "number"
+        },
+        "engine": {
+          "type": "string",
+          "enum": ["local", "gemini"]
+        },
+        "fields": {
+          "type": "object"
+        },
+        "summaryText": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "mode",
+        "role",
+        "rawTranscript",
+        "normalizedTranscript",
+        "matchedTermsCount",
+        "wordCount",
+        "engine",
+        "fields",
+        "summaryText",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Personalized profile, mode/role defaults, and cumulative dictation metrics owned strictly by userId."
+    },
+    "/users/{userId}/dictionary/{termId}": {
+      "schema": { "$ref": "#/entities/DictionaryTerm" },
+      "description": "User's shared team dictionary terms and Hinglish/regional aliases."
+    },
+    "/users/{userId}/snippets/{snippetId}": {
+      "schema": { "$ref": "#/entities/TeamSnippet" },
+      "description": "User's reusable spoken trigger snippets for standardized protocols and checklists."
+    },
+    "/users/{userId}/logs/{logId}": {
+      "schema": { "$ref": "#/entities/VoiceLog" },
+      "description": "User's saved structured consultation notes and warehouse/field inspection logs."
+    }
+  }
+}
