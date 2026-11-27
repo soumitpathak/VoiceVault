@@ -204,6 +204,71 @@ app.post('/api/structure', async (req, res) => {
   }
 });
 
+const LANGUAGE_NAMES: Record<string, string> = {
+  en: 'English',
+  hi: 'Hindi (Devanagari script, warm natural everyday Indian phrasing)',
+  kn: 'Kannada (Kannada script, clear polite Indian phrasing)',
+  ta: 'Tamil (Tamil script, clear polite Indian phrasing)',
+  te: 'Telugu (Telugu script, clear polite Indian phrasing)',
+  mr: 'Marathi (Devanagari script, clear polite Indian phrasing)',
+};
+
+app.post('/api/translate-summary', async (req, res) => {
+  try {
+    const { summaryText, targetLanguage, mode } = req.body ?? {};
+
+    if (typeof summaryText !== 'string' || !summaryText.trim()) {
+      res.status(400).json({ error: 'summaryText is required.' });
+      return;
+    }
+
+    if (summaryText.length > 3500) {
+      res.status(400).json({ error: 'Summary text is too long to translate.' });
+      return;
+    }
+
+    const langLabel = LANGUAGE_NAMES[String(targetLanguage)];
+    if (!langLabel) {
+      res.status(400).json({ error: 'Unsupported target language.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini API key is not configured on the server.',
+      });
+      return;
+    }
+
+    const domainContext =
+      mode === 'field'
+        ? 'Indian warehouse, logistics, and shift operations handover log for supervisors and truck drivers'
+        : 'Indian outpatient clinic consultation summary sent to a patient on WhatsApp';
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Translate the following ${domainContext} into ${langLabel}. Keep exact medication names (like Paracetamol 650mg / Dolo 650), lab test names (like Dengue NS1, CBC), SKU codes (like SKU-WH-902), and bay numbers accurate and clearly readable while making all instructions natural and polite. Preserve WhatsApp *bold* formatting and line breaks. Return ONLY the translated text.\n\n${summaryText}`,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    });
+
+    const translatedText = (response.text ?? '').trim();
+    if (!translatedText) {
+      res.status(502).json({ error: 'Empty translation response from Gemini.' });
+      return;
+    }
+
+    res.json({ translatedText });
+  } catch (error) {
+    console.error('Gemini /api/translate-summary error:', error);
+    const message =
+      error instanceof Error ? error.message : 'Failed to translate summary with Gemini AI.';
+    res.status(502).json({ error: message });
+  }
+});
+
 async function startServer() {
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(__dirname, 'dist');

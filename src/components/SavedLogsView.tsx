@@ -1,6 +1,18 @@
-import { useMemo, useState } from 'react';
-import { ArrowUpRight, ClipboardCopy, ExternalLink, Search, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowUpRight,
+  ClipboardCopy,
+  ExternalLink,
+  FileSpreadsheet,
+  Search,
+  Trash2,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import { CLINIC_ROLES, FIELD_ROLES } from '../data/seedData';
+import { generatePortalDigest } from '../lib/digestGenerator';
+import { speakSummaryAloud, stopSpeakingAloud } from '../lib/vernacularSummary';
 import { ClinicFields, FieldOpsFields, VoiceLog, WorkspaceMode } from '../types/voicevault';
 
 interface SavedLogsViewProps {
@@ -26,6 +38,14 @@ export function SavedLogsView({
   const [roleFilter, setRoleFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [showDigest, setShowDigest] = useState(false);
+  const [isSpeakingDigest, setIsSpeakingDigest] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      stopSpeakingAloud();
+    };
+  }, []);
 
   const filteredLogs = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -46,18 +66,42 @@ export function SavedLogsView({
     return filteredLogs.find((l) => l.id === selectedId) || filteredLogs[0];
   }, [filteredLogs, selectedId]);
 
-  const copySummary = async (text: string) => {
+  const digest = useMemo(
+    () => (showDigest ? generatePortalDigest(activeMode, logs) : null),
+    [showDigest, activeMode, logs]
+  );
+
+  const copySummary = async (text: string, label = 'Summary') => {
     try {
       await navigator.clipboard.writeText(text);
-      onToast('Summary copied to clipboard.', 'success');
+      onToast(`${label} copied to clipboard.`, 'success');
     } catch {
       onToast('Clipboard access failed.', 'error');
     }
   };
 
+  const handleToggleDigestAudio = () => {
+    if (!digest) return;
+    if (isSpeakingDigest) {
+      stopSpeakingAloud();
+      setIsSpeakingDigest(false);
+      return;
+    }
+    speakSummaryAloud(
+      digest.digestText,
+      'en',
+      () => setIsSpeakingDigest(true),
+      () => setIsSpeakingDigest(false),
+      (msg) => {
+        setIsSpeakingDigest(false);
+        onToast(msg, 'error');
+      }
+    );
+  };
+
   return (
     <div className="space-y-6">
-      {/* Role Seat Filter Bar */}
+      {/* Role Seat Filter Bar + Multi-Seat Shift / OPD Digest Button */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="inline-flex flex-wrap items-center p-1 bg-slate-100 rounded-lg">
           <button
@@ -87,21 +131,112 @@ export function SavedLogsView({
           ))}
         </div>
 
-        <div className="relative">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={
-              isClinic
-                ? 'Search consultations, meds, symptoms...'
-                : 'Search bays, SKUs, hazards, delays...'
-            }
-            className="pl-8 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400 w-64"
-          />
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={
+                isClinic
+                  ? 'Search consultations, meds, symptoms...'
+                  : 'Search bays, SKUs, hazards, delays...'
+              }
+              className="pl-8 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400 w-56"
+            />
+          </div>
+
+          <button
+            type="button"
+            disabled={logs.length === 0}
+            onClick={() => {
+              if (showDigest) {
+                stopSpeakingAloud();
+                setIsSpeakingDigest(false);
+              }
+              setShowDigest((prev) => !prev);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white rounded-lg disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isClinic ? 'bg-teal-700 hover:bg-teal-800' : 'bg-amber-600 hover:bg-amber-700'
+            }`}
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            {showDigest
+              ? 'Hide Digest'
+              : isClinic
+                ? 'End-of-Day OPD Digest'
+                : 'Shift Handover Digest'}
+          </button>
         </div>
       </div>
+
+      {/* Multi-Seat Shift Handover / End-of-Day OPD Digest Panel */}
+      {showDigest && digest && (
+        <section className="bg-white border border-slate-300 rounded-xl p-6 space-y-5">
+          <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100">
+            <div>
+              <h2 className="font-display text-lg font-semibold text-slate-900">{digest.title}</h2>
+              <p className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
+                {digest.totalLogs} records · {digest.totalWords} words · {digest.totalMatches}{' '}
+                dictionary matches · {digest.p1Count} P1 alerts · {digest.p2Count} P2 flags
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleToggleDigestAudio}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+              >
+                {isSpeakingDigest ? (
+                  <>
+                    <VolumeX className="w-3.5 h-3.5 text-red-600" />
+                    Stop Audio
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="w-3.5 h-3.5" />
+                    Read Digest
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => copySummary(digest.digestText, 'Digest')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+              >
+                <ClipboardCopy className="w-3.5 h-3.5" />
+                Copy Digest
+              </button>
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(digest.digestText)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 whitespace-nowrap"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Share via WhatsApp
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  stopSpeakingAloud();
+                  setIsSpeakingDigest(false);
+                  setShowDigest(false);
+                }}
+                className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="Close digest"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <pre className="p-4 rounded-xl bg-slate-50 border border-slate-200 font-mono text-xs text-slate-800 whitespace-pre-wrap leading-relaxed">
+            {digest.digestText}
+          </pre>
+        </section>
+      )}
 
       {filteredLogs.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-12 text-center">

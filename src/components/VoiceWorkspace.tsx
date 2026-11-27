@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   Check,
   ClipboardCopy,
   Download,
   ExternalLink,
+  Languages,
   MessageSquareText,
   Mic,
   MicOff,
@@ -13,6 +15,8 @@ import {
   Save,
   Sparkles,
   Square,
+  Volume2,
+  VolumeX,
   Wand2,
   X,
 } from 'lucide-react';
@@ -27,10 +31,18 @@ import {
   countWords,
   createEmptyFields,
   formatStructuredLogForCopy,
-  formatSummaryText,
   normalizeTranscript,
   parseStructuredFieldsLocal,
 } from '../lib/normalizationEngine';
+import { detectRedFlags } from '../lib/redFlagEngine';
+import {
+  formatLocalizedSummaryLocal,
+  speakSummaryAloud,
+  stopSpeakingAloud,
+  SUMMARY_LANGUAGES,
+  SummaryLanguageCode,
+} from '../lib/vernacularSummary';
+import { detectVoiceCommand, VoiceCommandAction } from '../lib/voiceCommands';
 import {
   ClinicFields,
   DictionaryCategory,
@@ -148,13 +160,17 @@ export function VoiceWorkspace({
   const [geminiAvailable, setGeminiAvailable] = useState<boolean | null>(null);
   const [status, setStatus] = useState<PipelineStatus>('Ready');
   const [fields, setFields] = useState<StructuredFields>(() => createEmptyFields(mode));
+  const [summaryLang, setSummaryLang] = useState<SummaryLanguageCode>('en');
   const [summaryText, setSummaryText] = useState('');
   const [summaryEditedManually, setSummaryEditedManually] = useState(false);
+  const [isTranslating, setIsTranslating] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const [isStructuringAI, setIsStructuringAI] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [copiedTarget, setCopiedTarget] = useState<'log' | 'summary' | null>(null);
   const [speechSupported, setSpeechSupported] = useState(true);
+  const [lastVoiceCommand, setLastVoiceCommand] = useState<string | null>(null);
 
   // Inline quick-add dictionary state inside Step 2
   const [showQuickAdd, setShowQuickAdd] = useState(false);
@@ -169,6 +185,9 @@ export function VoiceWorkspace({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const holdStartRef = useRef<number | null>(null);
   const isHoldCaptureRef = useRef<boolean>(false);
+  const voiceCommandExecutorRef = useRef<(action: VoiceCommandAction, label: string) => void>(
+    () => {}
+  );
 
   const isClinic = mode === 'clinic';
   const roles = isClinic ? CLINIC_ROLES : FIELD_ROLES;
@@ -194,6 +213,10 @@ export function VoiceWorkspace({
       .catch(() => {
         setGeminiAvailable(false);
       });
+
+    return () => {
+      stopSpeakingAloud();
+    };
   }, []);
 
   // Reset structured fields cleanly when switching portal
@@ -201,9 +224,12 @@ export function VoiceWorkspace({
   useEffect(() => {
     if (prevModeRef.current !== mode) {
       prevModeRef.current = mode;
+      stopSpeakingAloud();
+      setIsSpeaking(false);
       setRawTranscript('');
       setInterimTranscript('');
       setFields(createEmptyFields(mode));
+      setSummaryLang('en');
       setSummaryText('');
       setSummaryEditedManually(false);
       setAiError(null);
@@ -220,6 +246,7 @@ export function VoiceWorkspace({
     setRawTranscript(loadedDraft.rawTranscript);
     setInterimTranscript('');
     setFields(loadedDraft.fields);
+    setSummaryLang('en');
     setSummaryText(loadedDraft.summaryText);
     setSummaryEditedManually(true);
     setEngine(loadedDraft.engine);
@@ -240,7 +267,12 @@ export function VoiceWorkspace({
 
   const wordCount = useMemo(() => countWords(combinedRaw), [combinedRaw]);
 
-  // Automatically run local structuring when transcript, role, or shared dictionary changes
+  const redFlags = useMemo(
+    () => (combinedRaw.trim() ? detectRedFlags(mode, normalization.normalizedText, fields) : []),
+    [combinedRaw, mode, normalization.normalizedText, fields]
+  );
+
+  // Automatically run local structuring when transcript, role, language, or shared dictionary changes
   useEffect(() => {
     if (!combinedRaw.trim()) {
       setFields(createEmptyFields(mode));
@@ -260,7 +292,9 @@ export function VoiceWorkspace({
       );
       setFields(parsed.fields);
       if (!summaryEditedManually) {
-        setSummaryText(parsed.summaryText);
+        setSummaryText(
+          formatLocalizedSummaryLocal(mode, parsed.fields, role, authorName, summaryLang)
+        );
       }
       if (!isListening) {
         setStatus('Structured');
@@ -276,7 +310,92 @@ export function VoiceWorkspace({
     engine,
     isListening,
     summaryEditedManually,
+    summaryLang,
   ]);
+
+  const translateSummaryWithGemini = useCallback(
+    async (targetLang: SummaryLanguageCode, baseEnglishSummary: string) => {
+      if (targetLang === 'en' || !baseEnglishSummary.trim()) return;
+      setIsTranslating(true);
+      try {
+        const res = await fetch('/api/translate-summary', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            summaryText: baseEnglishSummary,
+            targetLanguage: targetLang,
+            mode,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Gemini translation failed.');
+        }
+        if (typeof data.translatedText === 'string' && data.translatedText.trim()) {
+          setSummaryText(data.translatedText.trim());
+          setSummaryEditedManually(true);
+        }
+      } catch (err) {
+        onToast(
+          err instanceof Error
+            ? err.message
+            : 'Using offline localized summary (Gemini translation unavailable).',
+          'info'
+        );
+      } finally {
+        setIsTranslating(false);
+      }
+    },
+    [mode, onToast]
+  );
+
+  const handleSelectSummaryLanguage = useCallback(
+    async (nextLang: SummaryLanguageCode) => {
+      stopSpeakingAloud();
+      setIsSpeaking(false);
+      setSummaryLang(nextLang);
+      setSummaryEditedManually(false);
+
+      if (!combinedRaw.trim()) return;
+
+      const instantLocalized = formatLocalizedSummaryLocal(
+        mode,
+        fields,
+        role,
+        authorName,
+        nextLang
+      );
+      setSummaryText(instantLocalized);
+
+      if (nextLang !== 'en' && geminiAvailable) {
+        const englishBase = formatLocalizedSummaryLocal(mode, fields, role, authorName, 'en');
+        await translateSummaryWithGemini(nextLang, englishBase);
+      }
+    },
+    [combinedRaw, mode, fields, role, authorName, geminiAvailable, translateSummaryWithGemini]
+  );
+
+  const handleToggleAudioReadback = useCallback(() => {
+    if (isSpeaking) {
+      stopSpeakingAloud();
+      setIsSpeaking(false);
+      return;
+    }
+    if (!summaryText.trim()) {
+      onToast('Capture a note first to play audio instructions.', 'info');
+      return;
+    }
+    speakSummaryAloud(
+      summaryText,
+      summaryLang,
+      () => setIsSpeaking(true),
+      () => setIsSpeaking(false),
+      (msg) => {
+        setIsSpeaking(false);
+        onToast(msg, 'error');
+      }
+    );
+  }, [isSpeaking, summaryText, summaryLang, onToast]);
 
   const runGeminiStructuring = useCallback(
     async (textToParse?: string) => {
@@ -311,7 +430,16 @@ export function VoiceWorkspace({
           throw new Error(data.error || 'Gemini structuring request failed.');
         }
         setFields(data.fields);
-        setSummaryText(data.summaryText || formatSummaryText(mode, data.fields, role, authorName));
+        const englishSummary =
+          data.summaryText || formatLocalizedSummaryLocal(mode, data.fields, role, authorName, 'en');
+        if (summaryLang === 'en') {
+          setSummaryText(englishSummary);
+        } else {
+          setSummaryText(
+            formatLocalizedSummaryLocal(mode, data.fields, role, authorName, summaryLang)
+          );
+          await translateSummaryWithGemini(summaryLang, englishSummary);
+        }
         setSummaryEditedManually(false);
         setStatus('Structured');
         onToast('Structured with Gemini AI.', 'success');
@@ -325,7 +453,18 @@ export function VoiceWorkspace({
         setIsStructuringAI(false);
       }
     },
-    [rawTranscript, normalization.normalizedText, mode, role, authorName, terms, snippets, onToast]
+    [
+      rawTranscript,
+      normalization.normalizedText,
+      mode,
+      role,
+      authorName,
+      terms,
+      snippets,
+      summaryLang,
+      translateSummaryWithGemini,
+      onToast,
+    ]
   );
 
   const stopListening = useCallback(() => {
@@ -339,125 +478,6 @@ export function VoiceWorkspace({
     }
     setIsListening(false);
     setInterimTranscript('');
-  }, []);
-
-  const startListening = useCallback(() => {
-    const win = window as unknown as {
-      SpeechRecognition?: new () => SpeechRecognitionLike;
-      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-    };
-    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      setSpeechSupported(false);
-      onToast(
-        'Web Speech API is not supported in this browser. Use Wispr Flow dictation input or demo presets.',
-        'info'
-      );
-      textareaRef.current?.focus();
-      return;
-    }
-
-    try {
-      const recognition = new SpeechRec();
-      recognition.lang = speechLocale;
-      recognition.continuous = true;
-      recognition.interimResults = true;
-
-      recognition.onstart = () => {
-        setIsListening(true);
-        setStatus('Listening...');
-      };
-
-      recognition.onresult = (event: SpeechRecognitionEventLike) => {
-        let finalChunk = '';
-        let interimChunk = '';
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const piece = event.results[i][0]?.transcript || '';
-          if (event.results[i].isFinal) {
-            finalChunk += piece;
-          } else {
-            interimChunk += piece;
-          }
-        }
-        if (finalChunk.trim()) {
-          setRawTranscript((prev) =>
-            prev ? `${prev.trim()} ${finalChunk.trim()}` : finalChunk.trim()
-          );
-          setSummaryEditedManually(false);
-        }
-        setInterimTranscript(interimChunk.trim());
-      };
-
-      recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
-        if (event.error === 'not-allowed') {
-          onToast(
-            'Microphone permission denied. Allow mic access or paste Wispr Flow dictation.',
-            'error'
-          );
-        } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
-          onToast(`Microphone error: ${event.error}`, 'error');
-        }
-        setIsListening(false);
-        setInterimTranscript('');
-      };
-
-      recognition.onend = () => {
-        setIsListening(false);
-        setInterimTranscript('');
-        recognitionRef.current = null;
-      };
-
-      recognitionRef.current = recognition;
-      recognition.start();
-    } catch {
-      onToast(
-        'Could not start microphone capture. Try pasting Wispr Flow text or selecting a preset.',
-        'error'
-      );
-    }
-  }, [speechLocale, onToast]);
-
-  const toggleListening = useCallback(() => {
-    if (isListening) {
-      stopListening();
-    } else {
-      startListening();
-    }
-  }, [isListening, startListening, stopListening]);
-
-  // Hold-or-Toggle pointer handlers: quick tap toggles, hold (>350ms) acts as push-to-talk
-  const handleMicPointerDown = () => {
-    if (isListening) {
-      holdStartRef.current = null;
-      isHoldCaptureRef.current = false;
-      stopListening();
-      return;
-    }
-    holdStartRef.current = Date.now();
-    isHoldCaptureRef.current = true;
-    startListening();
-  };
-
-  const handleMicPointerUp = () => {
-    if (!isHoldCaptureRef.current || holdStartRef.current === null) return;
-    const heldMs = Date.now() - holdStartRef.current;
-    holdStartRef.current = null;
-    isHoldCaptureRef.current = false;
-    if (heldMs >= 380) {
-      stopListening();
-    }
-  };
-
-  useEffect(() => {
-    return () => {
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch {
-          // ignore
-        }
-      }
-    };
   }, []);
 
   const handleCopyStructuredLog = useCallback(async () => {
@@ -500,6 +520,244 @@ export function VoiceWorkspace({
     }
   }, [summaryText, isClinic, onToast]);
 
+  const handleClear = useCallback(() => {
+    stopListening();
+    stopSpeakingAloud();
+    setIsSpeaking(false);
+    setRawTranscript('');
+    setInterimTranscript('');
+    setFields(createEmptyFields(mode));
+    setSummaryLang('en');
+    setSummaryText('');
+    setSummaryEditedManually(false);
+    setAiError(null);
+    setStatus('Ready');
+  }, [mode, stopListening]);
+
+  const handleSave = useCallback(async () => {
+    if (!combinedRaw.trim()) {
+      onToast('Capture or dictate a note before saving.', 'info');
+      return;
+    }
+    setIsSaving(true);
+    try {
+      await onSaveLog({
+        mode,
+        role,
+        rawTranscript: combinedRaw.trim(),
+        normalizedTranscript: normalization.normalizedText || combinedRaw.trim(),
+        matchedTermsCount: normalization.matches.length,
+        wordCount,
+        engine,
+        fields,
+        summaryText,
+      });
+      onToast(
+        isClinic
+          ? `Saved under ${role} seat in Clinic Log.`
+          : `Saved under ${role} seat in Shift Log.`,
+        'success'
+      );
+    } catch {
+      // Handled upstream
+    } finally {
+      setIsSaving(false);
+    }
+  }, [
+    combinedRaw,
+    onSaveLog,
+    mode,
+    role,
+    normalization.normalizedText,
+    normalization.matches.length,
+    wordCount,
+    engine,
+    fields,
+    summaryText,
+    isClinic,
+    onToast,
+  ]);
+
+  // Keep voice command executor always pointing to latest handlers without stale closures
+  useEffect(() => {
+    voiceCommandExecutorRef.current = (action: VoiceCommandAction, label: string) => {
+      setLastVoiceCommand(label);
+      setTimeout(() => {
+        setLastVoiceCommand((prev) => (prev === label ? null : prev));
+      }, 3600);
+
+      switch (action.type) {
+        case 'save_log':
+          stopListening();
+          onToast('Voice command: Saving structured record...', 'info');
+          setTimeout(() => {
+            handleSave();
+          }, 120);
+          break;
+        case 'copy_summary':
+          handleCopySummary();
+          break;
+        case 'copy_log':
+          handleCopyStructuredLog();
+          break;
+        case 'clear':
+          handleClear();
+          onToast('Voice command: Transcript cleared.', 'info');
+          break;
+        case 'read_aloud':
+          stopListening();
+          handleToggleAudioReadback();
+          break;
+        case 'set_language':
+          handleSelectSummaryLanguage(action.lang);
+          onToast(`Voice command: Summary switched to ${action.label}.`, 'success');
+          break;
+      }
+    };
+  }, [
+    stopListening,
+    handleSave,
+    handleCopySummary,
+    handleCopyStructuredLog,
+    handleClear,
+    handleToggleAudioReadback,
+    handleSelectSummaryLanguage,
+    onToast,
+  ]);
+
+  const startListening = useCallback(() => {
+    const win = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionLike;
+      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+    };
+    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setSpeechSupported(false);
+      onToast(
+        'Web Speech API is not supported in this browser. Use Wispr Flow dictation input or demo presets.',
+        'info'
+      );
+      textareaRef.current?.focus();
+      return;
+    }
+
+    stopSpeakingAloud();
+    setIsSpeaking(false);
+
+    try {
+      const recognition = new SpeechRec();
+      recognition.lang = speechLocale;
+      recognition.continuous = true;
+      recognition.interimResults = true;
+
+      recognition.onstart = () => {
+        setIsListening(true);
+        setStatus('Listening...');
+      };
+
+      recognition.onresult = (event: SpeechRecognitionEventLike) => {
+        let finalChunk = '';
+        let interimChunk = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const piece = event.results[i][0]?.transcript || '';
+          if (event.results[i].isFinal) {
+            finalChunk += piece;
+          } else {
+            interimChunk += piece;
+          }
+        }
+        if (finalChunk.trim()) {
+          const cmd = detectVoiceCommand(finalChunk);
+          if (cmd) {
+            if (cmd.cleanedChunk) {
+              setRawTranscript((prev) =>
+                prev ? `${prev.trim()} ${cmd.cleanedChunk}` : cmd.cleanedChunk
+              );
+              setSummaryEditedManually(false);
+            }
+            voiceCommandExecutorRef.current(cmd.action, cmd.label);
+          } else {
+            setRawTranscript((prev) =>
+              prev ? `${prev.trim()} ${finalChunk.trim()}` : finalChunk.trim()
+            );
+            setSummaryEditedManually(false);
+          }
+        }
+        setInterimTranscript(interimChunk.trim());
+      };
+
+      recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
+        if (event.error === 'not-allowed') {
+          onToast(
+            'Microphone permission denied. Allow mic access or paste Wispr Flow dictation.',
+            'error'
+          );
+        } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
+          onToast(`Microphone error: ${event.error}`, 'error');
+        }
+        setIsListening(false);
+        setInterimTranscript('');
+      };
+
+      recognition.onend = () => {
+        setIsListening(false);
+        setInterimTranscript('');
+        recognitionRef.current = null;
+      };
+
+      recognitionRef.current = recognition;
+      recognition.start();
+    } catch {
+      onToast(
+        'Could not start microphone capture. Try pasting Wispr Flow text or selecting a preset.',
+        'error'
+      );
+    }
+  }, [speechLocale, onToast]);
+
+  const toggleListening = useCallback(() => {
+    if (isListening) {
+      stopListening();
+    } else {
+      startListening();
+    }
+  }, [isListening, startListening, stopListening]);
+
+  // Hold-or-Toggle pointer handlers: quick tap toggles, hold (>380ms) acts as push-to-talk
+  const handleMicPointerDown = () => {
+    if (isListening) {
+      holdStartRef.current = null;
+      isHoldCaptureRef.current = false;
+      stopListening();
+      return;
+    }
+    holdStartRef.current = Date.now();
+    isHoldCaptureRef.current = true;
+    startListening();
+  };
+
+  const handleMicPointerUp = () => {
+    if (!isHoldCaptureRef.current || holdStartRef.current === null) return;
+    const heldMs = Date.now() - holdStartRef.current;
+    holdStartRef.current = null;
+    isHoldCaptureRef.current = false;
+    if (heldMs >= 380) {
+      stopListening();
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, []);
+
   const handleExportJson = () => {
     if (!combinedRaw.trim()) {
       onToast('Capture or dictate a note before exporting.', 'info');
@@ -510,9 +768,11 @@ export function VoiceWorkspace({
       portal: isClinic ? 'Outpatient Clinic' : 'Warehouse & Field Ops',
       role,
       author: authorName,
+      summaryLanguage: summaryLang,
       timestamp: new Date().toISOString(),
       wordCount,
       matchedTermsCount: normalization.matches.length,
+      redFlags: redFlags.map((f) => ({ severity: f.severity, title: f.title })),
       rawTranscript: combinedRaw.trim(),
       normalizedTranscript: normalization.normalizedText,
       structuredFields: fields,
@@ -564,7 +824,7 @@ export function VoiceWorkspace({
     setFields((prev) => {
       const updated = { ...prev, [key]: value } as StructuredFields;
       if (!summaryEditedManually) {
-        setSummaryText(formatSummaryText(mode, updated, role, authorName));
+        setSummaryText(formatLocalizedSummaryLocal(mode, updated, role, authorName, summaryLang));
       }
       return updated;
     });
@@ -572,7 +832,10 @@ export function VoiceWorkspace({
 
   const handleApplyPreset = (presetTranscript: string, presetRole: string) => {
     if (isListening) stopListening();
+    stopSpeakingAloud();
+    setIsSpeaking(false);
     onRoleChange(presetRole);
+    setSummaryLang('en');
     setSummaryEditedManually(false);
     setAiError(null);
     setRawTranscript(presetTranscript);
@@ -581,17 +844,6 @@ export function VoiceWorkspace({
     } else {
       onToast(`Loaded ${presetRole} sample transcript.`, 'info');
     }
-  };
-
-  const handleClear = () => {
-    if (isListening) stopListening();
-    setRawTranscript('');
-    setInterimTranscript('');
-    setFields(createEmptyFields(mode));
-    setSummaryText('');
-    setSummaryEditedManually(false);
-    setAiError(null);
-    setStatus('Ready');
   };
 
   const handleOpenQuickAdd = () => {
@@ -635,37 +887,6 @@ export function VoiceWorkspace({
       onToast(err instanceof Error ? err.message : 'Unable to save term.', 'error');
     } finally {
       setIsSavingTerm(false);
-    }
-  };
-
-  const handleSave = async () => {
-    if (!combinedRaw.trim()) {
-      onToast('Capture or dictate a note before saving.', 'info');
-      return;
-    }
-    setIsSaving(true);
-    try {
-      await onSaveLog({
-        mode,
-        role,
-        rawTranscript: combinedRaw.trim(),
-        normalizedTranscript: normalization.normalizedText || combinedRaw.trim(),
-        matchedTermsCount: normalization.matches.length,
-        wordCount,
-        engine,
-        fields,
-        summaryText,
-      });
-      onToast(
-        isClinic
-          ? `Saved under ${role} seat in Clinic Log.`
-          : `Saved under ${role} seat in Shift Log.`,
-        'success'
-      );
-    } catch {
-      // Handled upstream
-    } finally {
-      setIsSaving(false);
     }
   };
 
@@ -763,15 +984,15 @@ export function VoiceWorkspace({
         </div>
       </section>
 
-      {/* STEP 1: Hero Voice Capture Zone */}
+      {/* STEP 1: Hero Voice Capture Zone + Hands-Free Voice Commands */}
       <section className="bg-white border border-slate-200 rounded-xl p-6">
         <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-100">
           <div>
             <h2 className="font-display text-lg font-semibold text-slate-900">
-              01. Voice Capture &amp; Dictation
+              01. Voice Capture &amp; Hands-Free Commands
             </h2>
             <p className="mt-1 text-xs text-slate-500">
-              Hold for push-to-talk or tap to toggle continuous listening. Supports natural English + Indian regional code-switching and Wispr Flow dictation.
+              Hold for push-to-talk or tap to toggle continuous listening. Say hands-free commands anytime while speaking.
             </p>
           </div>
           <div className="flex items-center gap-3 text-xs text-slate-600 font-mono tabular-nums">
@@ -798,7 +1019,10 @@ export function VoiceWorkspace({
           <div className="lg:col-span-4 flex flex-col justify-between bg-slate-50 border border-slate-200 rounded-xl p-5">
             <div className="space-y-4">
               <div>
-                <label htmlFor="locale-select" className="block text-[11px] font-medium text-slate-500 mb-1.5">
+                <label
+                  htmlFor="locale-select"
+                  className="block text-[11px] font-medium text-slate-500 mb-1.5"
+                >
                   Spoken Language / Accent
                 </label>
                 <select
@@ -941,7 +1165,7 @@ export function VoiceWorkspace({
                 setInterimTranscript('');
                 setSummaryEditedManually(false);
               }}
-              rows={10}
+              rows={9}
               maxLength={4000}
               placeholder={
                 isClinic
@@ -950,6 +1174,23 @@ export function VoiceWorkspace({
               }
               className="flex-1 w-full rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-900 leading-relaxed placeholder:text-slate-400 focus:outline-none focus:border-slate-400 resize-y"
             />
+
+            {/* Hands-free Voice Commands Reference Strip */}
+            <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+              <span>
+                Hands-free voice commands:{' '}
+                <span className="font-mono text-slate-700">&ldquo;Vault save log&rdquo;</span> ·{' '}
+                <span className="font-mono text-slate-700">&ldquo;Vault copy WhatsApp&rdquo;</span> ·{' '}
+                <span className="font-mono text-slate-700">&ldquo;Vault Hindi&rdquo;</span> ·{' '}
+                <span className="font-mono text-slate-700">&ldquo;Vault read aloud&rdquo;</span> ·{' '}
+                <span className="font-mono text-slate-700">&ldquo;Vault clear&rdquo;</span>
+              </span>
+              {lastVoiceCommand && (
+                <span className={`font-medium ${accentText}`}>
+                  Executed: {lastVoiceCommand}
+                </span>
+              )}
+            </div>
 
             {aiError && (
               <div
@@ -1025,7 +1266,8 @@ export function VoiceWorkspace({
           >
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs font-semibold text-slate-900">
-                Add to Shared {isClinic ? 'Clinic' : 'Warehouse'} Dictionary (syncs to all {roles.length} seats)
+                Add to Shared {isClinic ? 'Clinic' : 'Warehouse'} Dictionary (syncs to all{' '}
+                {roles.length} seats)
               </p>
               <button
                 type="button"
@@ -1042,7 +1284,9 @@ export function VoiceWorkspace({
                 required
                 value={quickAlias}
                 onChange={(e) => setQuickAlias(e.target.value)}
-                placeholder={isClinic ? 'Spoken phrase (e.g. sir dard)' : 'Spoken phrase (e.g. gate teen)'}
+                placeholder={
+                  isClinic ? 'Spoken phrase (e.g. sir dard)' : 'Spoken phrase (e.g. gate teen)'
+                }
                 className="px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400"
               />
               <input
@@ -1052,7 +1296,9 @@ export function VoiceWorkspace({
                 value={quickCanonical}
                 onChange={(e) => setQuickCanonical(e.target.value)}
                 placeholder={
-                  isClinic ? 'Canonical term (e.g. Headache / Migraine)' : 'Canonical term (e.g. Dispatch Gate-03)'
+                  isClinic
+                    ? 'Canonical term (e.g. Headache / Migraine)'
+                    : 'Canonical term (e.g. Dispatch Gate-03)'
                 }
                 className="px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400"
               />
@@ -1112,9 +1358,7 @@ export function VoiceWorkspace({
                         <td className="py-2.5 pr-4 font-mono text-slate-600 whitespace-nowrap">
                           &ldquo;{m.spoken}&rdquo;
                         </td>
-                        <td className="py-2.5 pr-4 font-medium text-slate-900">
-                          {m.canonical}
-                        </td>
+                        <td className="py-2.5 pr-4 font-medium text-slate-900">{m.canonical}</td>
                         <td className="py-2.5 text-right text-slate-500 whitespace-nowrap">
                           {m.kind === 'snippet' ? 'Snippet' : 'Term'} · {m.category}
                         </td>
@@ -1132,16 +1376,17 @@ export function VoiceWorkspace({
         )}
       </section>
 
-      {/* STEP 3: Structured Fields & Instant Export */}
+      {/* STEP 3: Structured Fields, Real-Time Red-Flag Guardrails & Vernacular WhatsApp Export */}
       <section className="bg-white border border-slate-200 rounded-xl p-6">
         <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-100">
           <div>
             <h2 className="font-display text-lg font-semibold text-slate-900">
-              03. Structured Record &amp; Instant Export
+              03. Structured Record, Guardrails &amp; Vernacular Export
             </h2>
             <p className="mt-1 text-xs text-slate-500">
-              Logged under <span className="font-medium text-slate-700">{role}</span> · Edit any field before exporting to{' '}
-              {isClinic ? 'your EHR or WhatsApp' : 'your WMS/ERP or ops group'}.
+              Logged under <span className="font-medium text-slate-700">{role}</span> · Translate
+              and play audio readback for{' '}
+              {isClinic ? 'patients on WhatsApp' : 'shift teams and drivers'}.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1202,6 +1447,56 @@ export function VoiceWorkspace({
             </button>
           </div>
         </div>
+
+        {/* Real-Time Clinical & Safety Red-Flag Guardrails */}
+        {redFlags.length > 0 && (
+          <div className="mt-5 space-y-2.5" role="region" aria-label="Safety and clinical alerts">
+            {redFlags.map((alert) => {
+              const isP1 = alert.severity === 'P1';
+              return (
+                <div
+                  key={alert.id}
+                  className={`p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    isP1
+                      ? 'bg-red-50/80 border-red-200 text-red-950'
+                      : 'bg-amber-50/80 border-amber-200 text-amber-950'
+                  }`}
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    <AlertTriangle
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${
+                        isP1 ? 'text-red-600' : 'text-amber-600'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold">
+                        <span>{alert.severityLabel}</span>
+                        <span aria-hidden="true"> · </span>
+                        <span>{alert.title}</span>
+                      </p>
+                      <p className="mt-1 text-xs opacity-90 leading-relaxed">{alert.guidance}</p>
+                    </div>
+                  </div>
+                  {alert.escalationMessage && (
+                    <a
+                      href={`https://wa.me/?text=${encodeURIComponent(alert.escalationMessage)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 ${
+                        isP1
+                          ? 'bg-red-700 text-white border-red-700 hover:bg-red-800'
+                          : 'bg-white text-amber-900 border-amber-300 hover:bg-amber-100'
+                      }`}
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Escalate via WhatsApp
+                    </a>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Structured Editable Fields */}
@@ -1292,25 +1587,62 @@ export function VoiceWorkspace({
             )}
           </div>
 
-          {/* Ready-to-Share Summary Preview */}
+          {/* Vernacular Ready-to-Share Summary + Audio Readback */}
           <div className="lg:col-span-5 flex flex-col">
-            <div className="flex items-center justify-between gap-2 mb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <label htmlFor="summary-preview" className="text-xs font-medium text-slate-700">
                 {isClinic ? 'Patient WhatsApp Summary' : 'Shift Handover Note (WMS / Ops Chat)'}
               </label>
-              {summaryEditedManually && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSummaryEditedManually(false);
-                    setSummaryText(formatSummaryText(mode, fields, role, authorName));
-                  }}
-                  className="text-[11px] text-slate-500 hover:text-slate-900 underline cursor-pointer"
-                >
-                  Re-sync from fields
-                </button>
-              )}
+
+              <button
+                type="button"
+                onClick={handleToggleAudioReadback}
+                disabled={!summaryText.trim()}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
+                  isSpeaking
+                    ? 'bg-red-50 text-red-700 border-red-200'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {isSpeaking ? (
+                  <>
+                    <VolumeX className="w-3.5 h-3.5" />
+                    Stop Audio
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="w-3.5 h-3.5" />
+                    Play Audio
+                  </>
+                )}
+              </button>
             </div>
+
+            {/* One-Click Vernacular Language Bar */}
+            <div className="mb-2.5 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <Languages className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg">
+                {SUMMARY_LANGUAGES.map((lang) => {
+                  const active = summaryLang === lang.code;
+                  return (
+                    <button
+                      key={lang.code}
+                      type="button"
+                      disabled={isTranslating}
+                      onClick={() => handleSelectSummaryLanguage(lang.code)}
+                      className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        active
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {lang.nativeLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <textarea
               id="summary-preview"
               value={summaryText}
@@ -1327,9 +1659,27 @@ export function VoiceWorkspace({
               }
               className="flex-1 w-full rounded-xl border border-slate-200 bg-slate-50 p-4 font-mono text-xs text-slate-800 leading-relaxed focus:outline-none focus:border-slate-400 resize-y"
             />
-            <p className="mt-2 text-[11px] text-slate-500">
-              Shortcut: Press Ctrl/Cmd + Shift + C anytime to copy the structured record.
-            </p>
+            <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span>
+                {isTranslating
+                  ? 'Translating with Gemini AI...'
+                  : 'Shortcut: Ctrl/Cmd + Shift + C to copy structured record.'}
+              </span>
+              {summaryEditedManually && !isTranslating && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSummaryEditedManually(false);
+                    setSummaryText(
+                      formatLocalizedSummaryLocal(mode, fields, role, authorName, summaryLang)
+                    );
+                  }}
+                  className="text-slate-600 hover:text-slate-900 underline cursor-pointer whitespace-nowrap"
+                >
+                  Re-sync
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </section>
@@ -1350,7 +1700,7 @@ export function VoiceWorkspace({
             onClick={onOpenLogs}
             className="text-xs font-medium text-slate-700 hover:text-slate-900 underline cursor-pointer whitespace-nowrap"
           >
-            View all ({recentLogs.length})
+            View all &amp; Shift Digest ({recentLogs.length})
           </button>
         </div>
 
