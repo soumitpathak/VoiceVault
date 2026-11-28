@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Pencil, Plus, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import { CLINIC_CATEGORIES, FIELD_CATEGORIES } from '../data/seedData';
 import {
@@ -86,6 +86,15 @@ export function DictionaryManager({
   const [snippetExpansion, setSnippetExpansion] = useState('');
   const [isSubmittingSnippet, setIsSubmittingSnippet] = useState(false);
   const [isRestoring, setIsRestoring] = useState(false);
+
+  useEffect(() => {
+    setCategoryFilter('all');
+    setSearch('');
+    setShowTermForm(false);
+    setShowSnippetForm(false);
+    setTermCategory(activeMode === 'clinic' ? CLINIC_CATEGORIES[0] : FIELD_CATEGORIES[0]);
+    setSnippetCategory(activeMode === 'clinic' ? 'Clinical Protocol' : 'Shift Checklist');
+  }, [activeMode]);
 
   const filteredTerms = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -255,7 +264,7 @@ export function DictionaryManager({
           </div>
 
           {subTab === 'terms' && (
-            <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg">
+            <div className="inline-flex flex-wrap items-center p-1 bg-slate-100 rounded-lg">
               <button
                 type="button"
                 onClick={() => setCategoryFilter('all')}

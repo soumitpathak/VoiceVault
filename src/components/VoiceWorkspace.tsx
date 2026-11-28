@@ -27,10 +27,8 @@ import {
 import { PrintableSlipModal } from './PrintableSlipModal';
 import {
   CLINIC_CATEGORIES,
-  CLINIC_ROLES,
   DEMO_PRESETS,
   FIELD_CATEGORIES,
-  FIELD_ROLES,
 } from '../data/seedData';
 import {
   countWords,
@@ -41,6 +39,7 @@ import {
   parseStructuredFieldsLocal,
 } from '../lib/normalizationEngine';
 import { detectRedFlags } from '../lib/redFlagEngine';
+import { getRoleWorkflowConfig } from '../lib/roleConfig';
 import {
   formatLocalizedSummaryLocal,
   speakSummaryAloud,
@@ -120,7 +119,6 @@ interface VoiceWorkspaceProps {
   recentLogs: VoiceLog[];
   loadedDraft: VoiceLog | null;
   onConsumeLoadedDraft: () => void;
-  onRoleChange: (role: string) => void;
   onQuickAddTerm: (input: {
     canonical: string;
     category: DictionaryCategory;
@@ -153,7 +151,6 @@ export function VoiceWorkspace({
   recentLogs,
   loadedDraft,
   onConsumeLoadedDraft,
-  onRoleChange,
   onQuickAddTerm,
   onSaveLog,
   onOpenDictionary,
@@ -206,9 +203,12 @@ export function VoiceWorkspace({
   );
 
   const isClinic = mode === 'clinic';
-  const roles = isClinic ? CLINIC_ROLES : FIELD_ROLES;
+  const roleConfig = useMemo(() => getRoleWorkflowConfig(mode, role), [mode, role]);
   const portalCategories = isClinic ? CLINIC_CATEGORIES : FIELD_CATEGORIES;
-  const modePresets = useMemo(() => DEMO_PRESETS.filter((p) => p.mode === mode), [mode]);
+  const rolePresets = useMemo(
+    () => DEMO_PRESETS.filter((p) => p.mode === mode && p.role === role),
+    [mode, role]
+  );
 
   useEffect(() => {
     const win = window as unknown as {
@@ -235,11 +235,13 @@ export function VoiceWorkspace({
     };
   }, []);
 
-  // Reset structured fields cleanly when switching portal
+  // Reset structured fields cleanly when switching portal or signed-in role
   const prevModeRef = useRef<WorkspaceMode>(mode);
+  const prevRoleRef = useRef<string>(role);
   useEffect(() => {
-    if (prevModeRef.current !== mode) {
+    if (prevModeRef.current !== mode || prevRoleRef.current !== role) {
       prevModeRef.current = mode;
+      prevRoleRef.current = role;
       stopSpeakingAloud();
       setIsSpeaking(false);
       setIsGeneratingAudio(false);
@@ -259,12 +261,13 @@ export function VoiceWorkspace({
       setIsVerified(false);
       setQuickCategory(mode === 'clinic' ? 'Medication' : 'Warehouse Zone');
     }
-  }, [mode]);
+  }, [mode, role]);
 
   // Load a previously saved log into the editor when requested
   useEffect(() => {
     if (!loadedDraft) return;
     prevModeRef.current = loadedDraft.mode;
+    prevRoleRef.current = role;
     setRawTranscript(loadedDraft.rawTranscript);
     setInterimTranscript('');
     setFields(loadedDraft.fields);
@@ -948,12 +951,11 @@ export function VoiceWorkspace({
     });
   };
 
-  const handleApplyPreset = (presetTranscript: string, presetRole: string) => {
+  const handleApplyPreset = (presetTranscript: string, presetTitle: string) => {
     if (isListening) stopListening();
     stopSpeakingAloud();
     setIsSpeaking(false);
     setIsGeneratingAudio(false);
-    onRoleChange(presetRole);
     setSummaryLang('en');
     setSummaryEditedManually(false);
     setRecordRefEditedManually(false);
@@ -964,7 +966,7 @@ export function VoiceWorkspace({
     if (engine === 'gemini') {
       runGeminiStructuring(presetTranscript);
     } else {
-      onToast(`Loaded ${presetRole} sample transcript.`, 'info');
+      onToast(`Loaded "${presetTitle}" sample.`, 'info');
     }
   };
 
@@ -1084,9 +1086,9 @@ export function VoiceWorkspace({
       setQuickCanonical('');
       setShowQuickAdd(false);
       onToast(
-        `Added "${quickCanonical.trim()}" — now live across all ${roles.length} ${
+        `Added "${quickCanonical.trim()}" to your shared ${
           isClinic ? 'clinic' : 'warehouse'
-        } seats.`,
+        } dictionary.`,
         'success'
       );
     } catch (err) {
@@ -1110,49 +1112,27 @@ export function VoiceWorkspace({
 
   return (
     <div className="space-y-8">
-      {/* Portal Seat Bar & Structuring Engine */}
-      <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
-            Active Team Seat
+      {/* Locked Signed-In Role Context & Structuring Engine */}
+      <section className="bg-white border border-slate-200 rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 min-w-0">
+          <span className="text-slate-500">Signed in as</span>
+          <span className={`font-semibold whitespace-nowrap ${accentText}`}>{role}</span>
+          <span aria-hidden="true" className="text-slate-300">
+            ·
           </span>
-          <div
-            role="tablist"
-            aria-label="Active team role seat"
-            className="inline-flex items-center p-1 bg-slate-100 rounded-lg"
-          >
-            {roles.map((r) => {
-              const active = role === r;
-              return (
-                <button
-                  key={r}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => {
-                    onRoleChange(r);
-                    onToast(`Switched active seat to ${r}. Shared dictionary synced.`, 'info');
-                  }}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    active
-                      ? isClinic
-                        ? 'bg-white text-teal-800 shadow-xs'
-                        : 'bg-white text-amber-800 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {r}
-                </button>
-              );
-            })}
-          </div>
-          <span className="hidden xl:inline text-xs text-slate-400">
-            Shared dictionary ({terms.length} terms · {snippets.length} snippets)
+          <span className="text-slate-700 whitespace-nowrap">
+            {isClinic ? 'Outpatient Clinic Portal' : 'Warehouse & Field Ops Portal'}
+          </span>
+          <span aria-hidden="true" className="hidden sm:inline text-slate-300">
+            ·
+          </span>
+          <span className="hidden sm:inline font-mono text-slate-500 tabular-nums whitespace-nowrap">
+            {terms.length} terms · {snippets.length} snippets synced
           </span>
         </div>
 
         {/* Structuring Engine Toggle */}
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 shrink-0">
           <span className="text-xs text-slate-500 whitespace-nowrap">Structuring</span>
           <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg">
             <button
@@ -1317,38 +1297,29 @@ export function VoiceWorkspace({
                   className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5 shrink-0" />
-                  {isTranscribingAudio
-                    ? 'Transcribing voice note...'
-                    : 'Upload Voice Note (.mp3 / .wav / .m4a)'}
+                  <span>{isTranscribingAudio ? 'Transcribing audio...' : 'Upload Voice Note'}</span>
                 </button>
-                {uploadedFileName && (
-                  <p className="text-[11px] text-slate-500 truncate text-center">
-                    Audio: {uploadedFileName}
-                  </p>
-                )}
+                <p className="text-[11px] text-slate-500 text-center truncate">
+                  {uploadedFileName
+                    ? `Uploaded: ${uploadedFileName}`
+                    : 'MP3, WAV, M4A, OGG · up to 10 MB'}
+                </p>
               </div>
             </div>
 
-            <div className="pt-4 border-t border-slate-200 space-y-2.5">
+            <div className="pt-4 mt-4 border-t border-slate-200 space-y-2.5">
               <p className="text-xs font-medium text-slate-600">
-                One-click {isClinic ? 'clinic' : 'warehouse'} voice samples
+                Sample voice scripts for {role}
               </p>
               <div className="space-y-2">
-                {modePresets.map((preset) => (
+                {rolePresets.map((preset) => (
                   <button
                     key={preset.id}
                     type="button"
-                    onClick={() => handleApplyPreset(preset.transcript, preset.role)}
+                    onClick={() => handleApplyPreset(preset.transcript, preset.title)}
                     className="w-full text-left px-3 py-2.5 bg-white border border-slate-200 rounded-lg hover:border-slate-400 transition-colors cursor-pointer"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-slate-900 truncate">
-                        {preset.title}
-                      </span>
-                      <span className="text-[11px] text-slate-500 whitespace-nowrap shrink-0">
-                        {preset.role}
-                      </span>
-                    </div>
+                    <p className="text-xs font-medium text-slate-900 truncate">{preset.title}</p>
                     <p className="mt-0.5 text-[11px] text-slate-500 truncate">
                       {preset.languageHint}
                     </p>
@@ -1400,11 +1371,7 @@ export function VoiceWorkspace({
               }}
               rows={9}
               maxLength={4000}
-              placeholder={
-                isClinic
-                  ? 'Start speaking or paste Wispr Flow dictation here... e.g. "Patient complaining of tez bukhar since two days start Para 650 twice daily after food order Dengue NS1 and apply viral protocol"'
-                  : 'Start speaking or paste Wispr Flow dictation here... e.g. "Walkthrough at bay char 14 units of sku 902 damaged maal kam hai by 6 boxes forklift 2 hydraulic leak spotted also gadi late hai from Bhiwandi hub"'
-              }
+              placeholder={roleConfig.capturePlaceholder}
               className="flex-1 w-full rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-900 leading-relaxed placeholder:text-slate-400 focus:outline-none focus:border-slate-400 resize-y"
             />
 
@@ -1499,8 +1466,7 @@ export function VoiceWorkspace({
           >
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs font-semibold text-slate-900">
-                Add to Shared {isClinic ? 'Clinic' : 'Warehouse'} Dictionary (syncs to all{' '}
-                {roles.length} seats)
+                Add to Shared {isClinic ? 'Clinic' : 'Warehouse'} Dictionary
               </p>
               <button
                 type="button"
@@ -1611,72 +1577,24 @@ export function VoiceWorkspace({
 
       {/* STEP 3: Structured Fields, Real-Time Red-Flag Guardrails & Vernacular WhatsApp Export */}
       <section className="bg-white border border-slate-200 rounded-xl p-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-100">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-100">
+          <div className="min-w-0">
             <h2 className="font-display text-lg font-semibold text-slate-900">
               03. Structured Record, Guardrails &amp; Vernacular Export
             </h2>
             <p className="mt-1 text-xs text-slate-500">
-              Logged under <span className="font-medium text-slate-700">{role}</span> · Translate
+              Authoring as <span className="font-medium text-slate-700">{role}</span> · Translate
               and play audio readback for{' '}
               {isClinic ? 'patients on WhatsApp' : 'shift teams and drivers'}.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleCopyStructuredLog}
-              disabled={!combinedRaw.trim()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {copiedTarget === 'log' ? (
-                <Check className="w-3.5 h-3.5 text-emerald-600" />
-              ) : (
-                <ClipboardCopy className="w-3.5 h-3.5" />
-              )}
-              Copy Log
-            </button>
-            <button
-              type="button"
-              onClick={handleCopySummary}
-              disabled={!summaryText.trim()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {copiedTarget === 'summary' ? (
-                <Check className="w-3.5 h-3.5 text-emerald-600" />
-              ) : (
-                <MessageSquareText className="w-3.5 h-3.5" />
-              )}
-              {isClinic ? 'Copy WhatsApp' : 'Copy Handover'}
-            </button>
-            {whatsappHref && (
-              <a
-                href={whatsappHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                Open in WhatsApp
-              </a>
-            )}
-            <button
-              type="button"
-              onClick={handleExportJson}
-              disabled={!combinedRaw.trim()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              JSON
-            </button>
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => {
                 if (hasP1Alert && !isVerified) {
                   onToast(
-                    isClinic
-                      ? 'Confirm clinician review below before printing a P1-flagged Rx slip.'
-                      : 'Confirm supervisor verification below before printing a P1-flagged incident slip.',
+                    `Confirm ${roleConfig.verificationTitle} below before printing a P1-flagged record.`,
                     'error'
                   );
                   return;
@@ -1684,10 +1602,10 @@ export function VoiceWorkspace({
                 setShowPrintModal(true);
               }}
               disabled={!combinedRaw.trim()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-900 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-900 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
-              {isClinic ? 'Print Rx PDF' : 'Print Incident PDF'}
+              {roleConfig.printButtonLabel}
             </button>
             <button
               type="button"
@@ -1696,13 +1614,63 @@ export function VoiceWorkspace({
               className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white rounded-lg disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${accentPrimaryBg}`}
             >
               <Save className="w-3.5 h-3.5" />
-              {isSaving ? 'Saving...' : isClinic ? 'Save to Clinic Log' : 'Save to Shift Log'}
+              {isSaving ? 'Saving...' : roleConfig.saveButtonLabel}
             </button>
           </div>
         </div>
 
+        {/* Secondary Copy & Share Toolbar */}
+        <div className="pt-3.5 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleCopyStructuredLog}
+            disabled={!combinedRaw.trim()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {copiedTarget === 'log' ? (
+              <Check className="w-3.5 h-3.5 text-emerald-600" />
+            ) : (
+              <ClipboardCopy className="w-3.5 h-3.5" />
+            )}
+            Copy Structured Log
+          </button>
+          <button
+            type="button"
+            onClick={handleCopySummary}
+            disabled={!summaryText.trim()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {copiedTarget === 'summary' ? (
+              <Check className="w-3.5 h-3.5 text-emerald-600" />
+            ) : (
+              <MessageSquareText className="w-3.5 h-3.5" />
+            )}
+            {roleConfig.copySummaryLabel}
+          </button>
+          {whatsappHref && (
+            <a
+              href={whatsappHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Open in WhatsApp
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={handleExportJson}
+            disabled={!combinedRaw.trim()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Export JSON
+          </button>
+        </div>
+
         {/* Patient Ref / GRN Continuity Strip + Verification Gate */}
-        <div className="mt-5 grid grid-cols-1 lg:grid-cols-12 gap-4 items-center p-4 rounded-xl bg-slate-50 border border-slate-200">
+        <div className="mt-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start p-4 rounded-xl bg-slate-50 border border-slate-200">
           <div className="lg:col-span-6 space-y-1.5">
             <label htmlFor="record-ref-input" className="block text-xs font-medium text-slate-700">
               {isClinic
@@ -1753,7 +1721,13 @@ export function VoiceWorkspace({
             )}
           </div>
 
-          <div className="lg:col-span-6 lg:border-l lg:border-slate-200 lg:pl-4">
+          <div
+            className={`lg:col-span-6 lg:border-l lg:pl-4 transition-colors ${
+              hasP1Alert && !isVerified
+                ? 'lg:border-red-200 bg-red-50/70 border border-red-200 rounded-lg p-3 lg:ml-1'
+                : 'lg:border-slate-200'
+            }`}
+          >
             <label
               className={`flex items-start gap-2.5 text-xs cursor-pointer select-none ${
                 hasP1Alert && !isVerified ? 'text-red-900 font-medium' : 'text-slate-700'
@@ -1767,15 +1741,19 @@ export function VoiceWorkspace({
                 className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-0 cursor-pointer"
               />
               <span>
-                <span className="inline-flex items-center gap-1 font-semibold text-slate-900">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                  {isClinic ? 'Clinician Review Sign-Off' : 'Supervisor Safety Verification'}
+                <span className="inline-flex flex-wrap items-center gap-1.5 font-semibold text-slate-900">
+                  <ShieldCheck
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      hasP1Alert && !isVerified ? 'text-red-600' : 'text-emerald-700'
+                    }`}
+                  />
+                  <span>{roleConfig.verificationTitle}</span>
+                  {hasP1Alert && !isVerified && (
+                    <span className="text-red-700 font-semibold">· Required before Save / Print</span>
+                  )}
                 </span>
                 <span className="block mt-0.5 text-slate-600 font-normal">
-                  {isClinic
-                    ? 'I have verified extracted dosages, vitals, and negation-checked precautions prior to dispensing.'
-                    : 'I have verified SKU counts, manifest variance, and safety lockout status prior to sign-off.'}
-                  {hasP1Alert && !isVerified ? ' (Required for P1 records)' : ''}
+                  {roleConfig.verificationDescription}
                 </span>
               </span>
             </label>
@@ -1925,7 +1903,7 @@ export function VoiceWorkspace({
           <div className="lg:col-span-5 flex flex-col">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <label htmlFor="summary-preview" className="text-xs font-medium text-slate-700">
-                {isClinic ? 'Patient WhatsApp Summary' : 'Shift Handover Note (WMS / Ops Chat)'}
+                {roleConfig.summaryBoxLabel}
               </label>
 
               <button
@@ -2035,10 +2013,10 @@ export function VoiceWorkspace({
         <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-100">
           <div>
             <h3 className="font-display text-base font-semibold text-slate-900">
-              Recent {isClinic ? 'Clinic Consultations' : 'Warehouse Shift Logs'} Across Seats
+              Recent {isClinic ? 'Clinic Consultations' : 'Warehouse Shift Logs'}
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Saved logs from all roles in your {isClinic ? 'Clinic' : 'Field Ops'} portal.
+              Latest saved records in your {isClinic ? 'Clinic' : 'Field Ops'} portal.
             </p>
           </div>
           <button

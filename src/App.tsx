@@ -82,6 +82,9 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
   const [loadedDraft, setLoadedDraft] = useState<VoiceLog | null>(null);
   const [logsRefFilter, setLogsRefFilter] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [showRoleModal, setShowRoleModal] = useState(false);
+  const [draftModalMode, setDraftModalMode] = useState<WorkspaceMode>('clinic');
+  const [draftModalRole, setDraftModalRole] = useState<string>('Doctor');
 
   const showToast = useCallback(
     (message: string, variant: 'success' | 'error' | 'info' = 'info') => {
@@ -177,44 +180,39 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
     [portalLogs]
   );
 
-  const handleSwitchPortal = async () => {
-    const nextMode: WorkspaceMode = mode === 'clinic' ? 'field' : 'clinic';
-    const nextRole = nextMode === 'clinic' ? CLINIC_ROLES[0] : FIELD_ROLES[0];
-    setMode(nextMode);
-    setRole(nextRole);
+  const openRoleSwitcherModal = () => {
+    setDraftModalMode(mode);
+    setDraftModalRole(role);
+    setMobileNavOpen(false);
+    setShowRoleModal(true);
+  };
+
+  const handleConfirmRoleSwitch = async () => {
+    setMode(draftModalMode);
+    setRole(draftModalRole);
     setLogsRefFilter(null);
     setSection('workspace');
-    setMobileNavOpen(false);
+    setShowRoleModal(false);
     showToast(
-      nextMode === 'clinic'
-        ? 'Switched to Outpatient Clinic Portal.'
-        : 'Switched to Warehouse & Field Ops Portal.',
+      `Signed into ${draftModalRole} (${
+        draftModalMode === 'clinic' ? 'Outpatient Clinic' : 'Warehouse & Field Ops'
+      }).`,
       'info'
     );
     try {
       await updateUserPreferences(user.uid, {
-        preferredMode: nextMode,
-        preferredRole: nextRole,
+        preferredMode: draftModalMode,
+        preferredRole: draftModalRole,
       });
     } catch {
       // Non-blocking preference save
     }
   };
 
-  const handleRoleChange = async (nextRole: string) => {
-    setRole(nextRole);
-    try {
-      await updateUserPreferences(user.uid, { preferredRole: nextRole });
-    } catch {
-      // Non-blocking preference save
-    }
-  };
-
   const handleLoadIntoWorkspace = (log: VoiceLog) => {
-    setRole(log.role);
     setLoadedDraft(log);
     setSection('workspace');
-    showToast('Log loaded into voice workspace.', 'info');
+    showToast(`Loaded record into ${role} workspace.`, 'info');
   };
 
   const handleSignOut = async () => {
@@ -239,14 +237,14 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
       icon: FileText,
       count: portalLogs.length,
     },
-    { id: 'team', label: 'Team Seats', icon: Users },
+    { id: 'team', label: 'Team Directory', icon: Users },
   ];
 
   const sectionTitles: Record<AppSection, string> = {
     workspace: isClinic ? 'Outpatient Voice Capture' : 'Floor Walkthrough Capture',
     dictionary: isClinic ? 'Shared Clinic Dictionary & Snippets' : 'Shared Operations Dictionary & Checklists',
     logs: isClinic ? 'Saved Clinic Consultations' : 'Saved Warehouse & Shift Logs',
-    team: isClinic ? 'Clinic Team Seats & Impact' : 'Operations Team Seats & Impact',
+    team: isClinic ? 'Clinic Team Directory & Impact' : 'Operations Team Directory & Impact',
   };
 
   const initials = authorName
@@ -330,13 +328,11 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
 
           <button
             type="button"
-            onClick={handleSwitchPortal}
+            onClick={openRoleSwitcherModal}
             className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
           >
             <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">
-              {isClinic ? 'Switch to Warehouse Portal' : 'Switch to Clinic Portal'}
-            </span>
+            <span className="truncate">Switch Role / Portal</span>
           </button>
 
           <button
@@ -407,11 +403,11 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
               </div>
               <button
                 type="button"
-                onClick={handleSwitchPortal}
+                onClick={openRoleSwitcherModal}
                 className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg"
               >
                 <ArrowLeftRight className="w-3.5 h-3.5" />
-                {isClinic ? 'Switch to Warehouse Portal' : 'Switch to Clinic Portal'}
+                Switch Role / Portal
               </button>
               <button
                 type="button"
@@ -490,7 +486,6 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
                   recentLogs={portalLogs}
                   loadedDraft={loadedDraft}
                   onConsumeLoadedDraft={() => setLoadedDraft(null)}
-                  onRoleChange={handleRoleChange}
                   onQuickAddTerm={async (input) => {
                     await addDictionaryTerm(user.uid, input);
                   }}
@@ -543,6 +538,7 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
               {section === 'logs' && (
                 <SavedLogsView
                   activeMode={mode}
+                  activeRole={role}
                   authorName={authorName}
                   logs={portalLogs}
                   initialRefFilter={logsRefFilter}
@@ -564,17 +560,125 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
                   logs={portalLogs}
                   dictionaryCount={portalTerms.length}
                   snippetsCount={portalSnippets.length}
-                  onSelectSeat={(nextRole) => {
-                    handleRoleChange(nextRole);
-                    setSection('workspace');
-                    showToast(`Switched active seat to ${nextRole}.`, 'info');
-                  }}
                 />
               )}
             </>
           )}
         </main>
       </div>
+
+      {/* Explicit Role / Portal Switch Modal (Account-level only) */}
+      {showRoleModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Switch Role or Portal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-md p-6 space-y-5 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900">
+                  Switch Role or Portal
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  Your workspace stays strictly locked to the selected role during documentation.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRoleModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="Close role switcher"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-slate-700">Workspace Portal</p>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftModalMode('clinic');
+                    setDraftModalRole(CLINIC_ROLES[0]);
+                  }}
+                  className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                    draftModalMode === 'clinic'
+                      ? 'border-teal-600 bg-teal-50/60 text-teal-900'
+                      : 'border-slate-200 text-slate-700 hover:border-slate-300'
+                  }`}
+                >
+                  <Stethoscope className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Outpatient Clinic</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftModalMode('field');
+                    setDraftModalRole(FIELD_ROLES[0]);
+                  }}
+                  className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                    draftModalMode === 'field'
+                      ? 'border-amber-600 bg-amber-50/60 text-amber-900'
+                      : 'border-slate-200 text-slate-700 hover:border-slate-300'
+                  }`}
+                >
+                  <Building2 className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Warehouse &amp; Field</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-slate-700">Assigned Role</p>
+              <div className="flex flex-wrap gap-2">
+                {(draftModalMode === 'clinic' ? CLINIC_ROLES : FIELD_ROLES).map((r) => {
+                  const selected = draftModalRole === r;
+                  return (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => setDraftModalRole(r)}
+                      className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                        selected
+                          ? draftModalMode === 'clinic'
+                            ? 'bg-teal-700 text-white border-teal-700'
+                            : 'bg-amber-600 text-white border-amber-600'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      {r}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="pt-2 flex items-center justify-end gap-2.5 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowRoleModal(false)}
+                className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmRoleSwitch}
+                className={`px-4 py-2 text-xs font-medium text-white rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  draftModalMode === 'clinic'
+                    ? 'bg-teal-700 hover:bg-teal-800'
+                    : 'bg-amber-600 hover:bg-amber-700'
+                }`}
+              >
+                Switch to {draftModalRole}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Clean Toast Feedback */}
       {toast && (

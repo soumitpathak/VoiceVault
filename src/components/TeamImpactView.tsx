@@ -9,7 +9,6 @@ interface TeamImpactViewProps {
   logs: VoiceLog[];
   dictionaryCount: number;
   snippetsCount: number;
-  onSelectSeat: (role: string) => void;
 }
 
 export function TeamImpactView({
@@ -19,7 +18,6 @@ export function TeamImpactView({
   logs,
   dictionaryCount,
   snippetsCount,
-  onSelectSeat,
 }: TeamImpactViewProps) {
   const isClinic = activeMode === 'clinic';
   const roles = isClinic ? CLINIC_ROLES : FIELD_ROLES;
@@ -69,8 +67,8 @@ export function TeamImpactView({
             {isClinic ? 'Clinic Portal' : 'Warehouse Portal'} Live Dictation Activity
           </h2>
           <p className="mt-1 text-xs text-slate-500">
-            Synced to {profile?.displayName || 'your'} workspace · {dictionaryCount} shared{' '}
-            {isClinic ? 'clinical' : 'operations'} terms · {snippetsCount} reusable snippets
+            Signed in as {profile?.displayName || 'Team Member'} ({activeRole}) · {dictionaryCount}{' '}
+            shared {isClinic ? 'clinical' : 'operations'} terms · {snippetsCount} reusable snippets
           </p>
         </div>
 
@@ -106,14 +104,14 @@ export function TeamImpactView({
         </div>
       </section>
 
-      {/* Multi-Seat Team Roster (Live Seat Activity + Benchmarks) */}
+      {/* Portal Team Directory (Read-Only Role Isolation) */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="p-6 border-b border-slate-100">
           <h2 className="font-display text-lg font-semibold text-slate-900">
-            {isClinic ? 'Outpatient Clinic Team Seats' : 'Warehouse & Field Operations Seats'}
+            {isClinic ? 'Outpatient Clinic Team Directory' : 'Warehouse & Field Operations Directory'}
           </h2>
           <p className="mt-1 text-xs text-slate-500">
-            All seats share the exact same live dictionary and snippets. Click any seat to switch into that role in the Voice Workspace.
+            Your workspace is locked to your signed-in role ({activeRole}). All portal roles share the same live dictionary and reusable snippets.
           </p>
         </div>
 
@@ -121,22 +119,25 @@ export function TeamImpactView({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs text-slate-500">
-                <th className="py-3 px-6 font-medium">Team Seat</th>
+                <th className="py-3 px-6 font-medium">Team Role</th>
                 <th className="py-3 px-4 font-medium">Facility</th>
-                <th className="py-3 px-4 font-medium text-right">Your Session Logs</th>
+                <th className="py-3 px-4 font-medium text-right">Logged Records</th>
                 <th className="py-3 px-4 font-medium text-right">Daily Benchmark Words</th>
                 <th className="py-3 px-4 font-medium text-right">Match Rate</th>
-                <th className="py-3 px-6 font-medium text-right">Seat Control</th>
+                <th className="py-3 px-6 font-medium text-right">Session Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
               {portalRoster.map((seat) => {
                 const live = liveSeatCounts.get(seat.role) ?? { logs: 0, words: 0, matches: 0 };
                 const isCurrent = activeRole === seat.role;
+                const displayName = isCurrent
+                  ? `${profile?.displayName || 'You'} (You)`
+                  : seat.name;
                 return (
                   <tr key={seat.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="py-3.5 px-6 whitespace-nowrap">
-                      <p className="font-medium text-slate-900">{seat.name}</p>
+                      <p className="font-medium text-slate-900">{displayName}</p>
                       <p className="text-xs text-slate-500">{seat.role}</p>
                     </td>
                     <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
@@ -154,20 +155,14 @@ export function TeamImpactView({
                     <td className="py-3.5 px-6 text-right whitespace-nowrap">
                       {isCurrent ? (
                         <span
-                          className={`text-xs font-medium ${
+                          className={`text-xs font-semibold ${
                             isClinic ? 'text-teal-700' : 'text-amber-700'
                           }`}
                         >
-                          Active seat
+                          Signed-in role
                         </span>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => onSelectSeat(seat.role)}
-                          className="text-xs font-medium text-slate-700 hover:text-slate-900 underline cursor-pointer"
-                        >
-                          Switch to {seat.role}
-                        </button>
+                        <span className="text-xs text-slate-400">Dictionary synced</span>
                       )}
                     </td>
                   </tr>

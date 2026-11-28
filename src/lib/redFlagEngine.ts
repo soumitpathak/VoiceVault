@@ -108,7 +108,7 @@ export function detectRedFlags(
     }
 
     // P2: High-grade fever check (negation-aware)
-    const tempMatch = findAffirmativeMatch(combined, /\b(10[1-5](?:\.\d)?)\b/i);
+    const tempMatch = findAffirmativeMatch(combined, /\b(10[1-5](?:\.\d)?)(?:\s*°?\s*[fF])?\b/i);
     const highFeverMatch = findAffirmativeMatch(combined, /\bhigh-grade fever\b/i);
     if (highFeverMatch || tempMatch) {
       alerts.push({

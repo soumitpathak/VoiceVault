@@ -1,5 +1,6 @@
 import { Download, Printer, X } from 'lucide-react';
 import { RedFlagAlert } from '../lib/redFlagEngine';
+import { getRoleWorkflowConfig } from '../lib/roleConfig';
 import { ClinicFields, FieldOpsFields, StructuredFields, WorkspaceMode } from '../types/voicevault';
 
 interface PrintableSlipModalProps {
@@ -38,6 +39,7 @@ export function PrintableSlipModal({
   onClose,
 }: PrintableSlipModalProps) {
   const isClinic = mode === 'clinic';
+  const roleConfig = getRoleWorkflowConfig(mode, role);
   const cleanRecordRef = recordRef?.trim() || '';
   const docDate = (timestamp ?? new Date()).toLocaleString('en-IN', {
     day: '2-digit',
@@ -72,15 +74,22 @@ export function PrintableSlipModal({
   };
 
   const handleDownloadPrintableHtml = () => {
-    const title = isClinic
-      ? `VoiceVault Clinic Rx Slip - ${slipRef}`
-      : `VoiceVault Warehouse Incident Slip - ${slipRef}`;
+    const title = `${roleConfig.slipTitle} - ${slipRef}`;
+    const hasPrescriptions =
+      Boolean(clinicFields?.prescriptions?.trim()) &&
+      clinicFields?.prescriptions?.trim().toLowerCase() !== 'none prescribed';
 
     const rowsHtml = isClinic
       ? `
         <div class="block"><h3>Chief Complaint</h3><p>${escapeHtml(clinicFields?.chiefComplaint || '—')}</p></div>
         <div class="block"><h3>Symptoms &amp; Vitals</h3><p>${escapeHtml(clinicFields?.symptoms || '—')}</p></div>
-        <div class="block rx"><h3>Rx — Prescriptions &amp; Dosage</h3><p>${escapeHtml(clinicFields?.prescriptions || 'None prescribed')}</p></div>
+        ${
+          roleConfig.showRxCalloutWhenEmpty || hasPrescriptions
+            ? `<div class="block rx"><h3>Rx — Prescriptions &amp; Dosage</h3><p>${escapeHtml(
+                clinicFields?.prescriptions || 'None prescribed'
+              )}</p></div>`
+            : ''
+        }
         <div class="block"><h3>Diagnostic / Lab Orders</h3><p>${escapeHtml(clinicFields?.labOrders || 'None ordered')}</p></div>
         <div class="block"><h3>Follow-Up &amp; Care Advice</h3><p>${escapeHtml(clinicFields?.followUpAdvice || '—')}</p></div>
       `
@@ -132,7 +141,7 @@ export function PrintableSlipModal({
 <body>
   <header>
     <div>
-      <h1>${isClinic ? 'VoiceVault Clinic — Outpatient Rx & Summary' : 'VoiceVault Field Ops — Inspection & Incident Slip'}</h1>
+      <h1>${escapeHtml(roleConfig.slipTitle)}</h1>
       <div style="font-size:13px;color:#475569;margin-top:4px;">${escapeHtml(authorName)} (${escapeHtml(role)})${
         cleanRecordRef
           ? ` · <strong>${isClinic ? 'Patient Ref' : 'GRN / Shipment'}: ${escapeHtml(cleanRecordRef)}</strong>`
@@ -146,17 +155,11 @@ export function PrintableSlipModal({
   ${rowsHtml}
   ${
     summaryText.trim()
-      ? `<div class="block"><h3>${
-          isClinic ? 'Patient Care Summary (WhatsApp)' : 'Shift Handover Note'
-        }</h3><pre>${escapeHtml(summaryText)}</pre></div>`
+      ? `<div class="block"><h3>${escapeHtml(roleConfig.summaryBoxLabel)}</h3><pre>${escapeHtml(summaryText)}</pre></div>`
       : ''
   }
   <footer>
-    <span>${
-      isClinic
-        ? 'Voice-assisted draft · Clinician review and signature required prior to dispensing'
-        : 'Voice-assisted floor slip · Supervisor verification required prior to POD sign-off'
-    }${verifiedByAuthor ? ' · Reviewed in-app' : ''}</span>
+    <span>${escapeHtml(roleConfig.slipDisclaimer)}${verifiedByAuthor ? ' · Reviewed in-app' : ''}</span>
     <span>Signature: ___________________________</span>
   </footer>
 </body>
@@ -185,9 +188,7 @@ export function PrintableSlipModal({
         <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 print:hidden">
           <div>
             <h2 className="font-display text-sm font-semibold text-slate-900">
-              {isClinic
-                ? 'Printable Outpatient Prescription (Rx) & Summary Slip'
-                : 'Printable GRN Discrepancy & Shift Incident Slip'}
+              {roleConfig.slipModalTitle}
             </h2>
             <p className="text-xs text-slate-500">
               Print directly or choose &ldquo;Save as PDF&rdquo; in your browser print dialog.
@@ -234,12 +235,10 @@ export function PrintableSlipModal({
                     isClinic ? 'text-teal-700' : 'text-amber-700'
                   }`}
                 >
-                  {isClinic
-                    ? 'VOICEVAULT CLINIC · OUTPATIENT CONSULTATION & Rx'
-                    : 'VOICEVAULT FIELD OPS · INSPECTION & INCIDENT REPORT'}
+                  {roleConfig.slipBannerLabel}
                 </p>
                 <h1 className="mt-1 font-display text-2xl font-bold text-slate-900">
-                  {isClinic ? 'Outpatient Clinical Record' : 'Warehouse Floor & Shift Slip'}
+                  {roleConfig.slipTitle}
                 </h1>
                 <p className="mt-1 text-xs text-slate-600">
                   Attending / Logged by: <span className="font-semibold text-slate-900">{authorName}</span> · {role}
@@ -289,15 +288,19 @@ export function PrintableSlipModal({
                   <SlipField label="Symptoms & Vitals" value={clinicFields.symptoms} />
                 </div>
 
-                {/* Rx Box */}
-                <div className="p-4 rounded-xl bg-slate-50 border border-slate-300">
-                  <p className="font-display text-sm font-bold text-slate-900">
-                    Rx · Prescriptions &amp; Dosage
-                  </p>
-                  <p className="mt-2 text-sm text-slate-900 leading-relaxed whitespace-pre-wrap">
-                    {clinicFields.prescriptions || 'None prescribed'}
-                  </p>
-                </div>
+                {/* Rx Box (always shown for Doctor; shown for Nurse/Front-Desk only if meds were logged) */}
+                {(roleConfig.showRxCalloutWhenEmpty ||
+                  (clinicFields.prescriptions.trim() &&
+                    clinicFields.prescriptions.trim().toLowerCase() !== 'none prescribed')) && (
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-300">
+                    <p className="font-display text-sm font-bold text-slate-900">
+                      Rx · Prescriptions &amp; Dosage
+                    </p>
+                    <p className="mt-2 text-sm text-slate-900 leading-relaxed whitespace-pre-wrap">
+                      {clinicFields.prescriptions || 'None prescribed'}
+                    </p>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
                   <SlipField label="Diagnostic / Lab Orders" value={clinicFields.labOrders} />
@@ -353,11 +356,7 @@ export function PrintableSlipModal({
                 <p className="font-medium text-slate-700">
                   VoiceVault Bharat{verifiedByAuthor ? ' · Reviewed in-app' : ''}
                 </p>
-                <p className="mt-0.5">
-                  {isClinic
-                    ? 'Voice-assisted documentation draft — clinician verification and signature required prior to dispensing or patient release.'
-                    : 'Voice-assisted floor inspection record — supervisor verification required prior to carrier POD sign-off.'}
-                </p>
+                <p className="mt-0.5">{roleConfig.slipDisclaimer}</p>
               </div>
               <div className="text-right">
                 <div className="w-48 border-b border-slate-400 mb-1.5" />

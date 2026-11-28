@@ -75,7 +75,7 @@ export function LoginHomePage() {
             disabled={isSigningIn}
             className="px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {isSigningIn ? 'Signing in...' : 'Sign in'}
+            {isSigningIn ? 'Signing in...' : `Sign in as ${selectedRole}`}
           </button>
         </div>
       </header>
@@ -239,7 +239,7 @@ export function LoginHomePage() {
                   <span className="whitespace-nowrap">
                     {isSigningIn
                       ? 'Connecting with Google...'
-                      : `Continue to ${isClinic ? 'Clinic' : 'Warehouse'} Portal`}
+                      : `Continue as ${selectedRole}`}
                   </span>
                   <ArrowRight className="w-4 h-4 shrink-0" />
                 </button>

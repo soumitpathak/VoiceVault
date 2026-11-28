@@ -152,8 +152,8 @@ function segmentSpokenClauses(text: string, mode: WorkspaceMode): string[] {
   // Spoken boundary cues where speakers naturally move to the next clinical/ops topic without pausing for punctuation
   const boundaryRegex =
     mode === 'clinic'
-      ? /\s+(?=(?:vitals\b|temp\b|temperature\b|bp\b|spo2\b|start\b|started\b|prescribe\b|give\b|order\b|ordered\b|check\b|advise\b|advised\b|apply\b|referred\b|follow[\s-]up\b|also\b|and\s+(?:start|started|order|ordered|prescribe|advise|advised|apply|referred|give)\b))/gi
-      : /\s+(?=(?:walkthrough\b|completed\b|also\b|temperature\b|temp\b|forklift\b|mark\s+as\b|trigger\b|dispatch\b|ready\s+for\b|zero\s+damaged\b|stock\s+shortage\b|add\s+to\b|and\s+(?:mark|trigger|dispatch|report|log)\b))/gi;
+      ? /\s+(?=(?:vitals\b|temp\b|temperature\b|bp\b|spo2\b|start\b|started\b|prescribe\b|give\b|order\b|ordered\b|check(?!-in)\b|advise\b|advised\b|apply\b|referred\b|follow[\s-]up\s+(?:in|after|advice|review)\b|also\b|and\s+(?:start|started|order|ordered|prescribe|advise|advised|apply|referred|give)\b))/gi
+      : /\s+(?=(?:walkthrough\b|completed\b|also\b|temperature\b|temp\b|forklift\b|mark\s+as\b|trigger\b|dispatch\s+delay\b|dispatched\b|ready\s+for\b|zero\s+damaged\b|stock\s+shortage\b|however\b|add\s+to\b|and\s+(?:mark|trigger|dispatch|report|log)\b))/gi;
 
   const clauses: string[] = [];
 
@@ -167,7 +167,7 @@ function segmentSpokenClauses(text: string, mode: WorkspaceMode): string[] {
     for (const cp of commaParts) {
       const subParts = cp
         .split(boundaryRegex)
-        .map((s) => s.replace(/^(?:and|also)\s+/i, '').trim())
+        .map((s) => s.replace(/^(?:and|also|however)\s+/i, '').trim())
         .filter(Boolean);
       clauses.push(...subParts);
     }
@@ -202,12 +202,23 @@ export function parseStructuredFieldsLocal(
 ): { fields: StructuredFields; summaryText: string } {
   const snippetTexts = matches.filter((m) => m.kind === 'snippet').map((m) => m.canonical);
 
-  // Strip expanded multi-sentence snippets temporarily when segmenting clauses so snippet text
-  // doesn't bleed into unrelated clinical/equipment buckets
+  // Strip expanded multi-sentence snippets and their trigger connectors temporarily
+  // when segmenting clauses so snippet text and words like "and apply ... for follow-up advice"
+  // or "after <snippet>" don't leave broken fragments in unrelated fields
   let workingText = normalizedText;
   for (const snip of snippetTexts) {
-    workingText = workingText.replace(snip, ' ').replace(/\s{2,}/g, ' ').trim();
+    const escaped = escapeRegExp(snip);
+    const snippetConnectorRe = new RegExp(
+      `(?:,?\\s*(?:and\\s+)?(?:apply|trigger|completed|after|with)\\s+)?${escaped}(?:\\s+for\\s+(?:follow[\\s-]up\\s+)?(?:advice|diet(?:\\s+and\\s+hydration)?))?`,
+      'gi'
+    );
+    workingText = workingText.replace(snippetConnectorRe, ' ');
   }
+  workingText = workingText
+    .replace(/\b(?:and\s+)?(?:apply|trigger)\s*[.,;]?/gi, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([.,;])/g, '$1')
+    .trim();
 
   const clauses = segmentSpokenClauses(workingText, mode);
 
@@ -252,17 +263,18 @@ export function parseStructuredFieldsLocal(
           lower
         ) || symptomMatches.some((s) => lower.includes(s.toLowerCase()));
 
-      const isComplaintLead = /\b(patient|complaining|walk-in|presenting|came with|c\/o|since)\b/.test(
-        lower
-      );
+      const isComplaintLead =
+        /\b(patient|complaining|walk-in|presenting|came with|c\/o|since|check-in|registration|nursing intake)\b/.test(
+          lower
+        );
 
       if (isRx && !isComplaintLead) {
         rxClauses.push(clause);
       } else if (isLab && !isComplaintLead) {
         labClauses.push(clause);
       } else if (isFollowUp && !isComplaintLead && !isRx) {
-        // Ignore stub clauses like "apply for follow-up advice" when a snippet already expanded
-        if (!/^(?:apply\s+)?(?:for\s+)?(?:follow[\s-]up\s+)?advice\.?$/i.test(clause.trim())) {
+        // Ignore stub clauses like "for follow-up advice" when a snippet already expanded
+        if (!/^(?:and\s+)?(?:apply\s+)?(?:for\s+)?(?:follow[\s-]up\s+)?(?:advice|diet(?:\s+and\s+hydration)?)?\.?$/i.test(clause.trim())) {
           followUpClauses.push(clause);
         }
       } else if (isComplaintLead && complaintClauses.length === 0) {
@@ -336,15 +348,18 @@ export function parseStructuredFieldsLocal(
     const isSafety = /\b(hazard|leak|spill|unsafe|lockout|fire|injury|obstruction|cones|hydraulic)\b/.test(
       lower
     );
-    const isDispatch =
-      /\b(delay|late|dispatch|truck|vehicle|eta|minutes|hours|ready for.*dispatch|inbound|outbound|hub)\b/.test(
+    const isDamage =
+      /\b(damaged|damage|torn|broken|crushed|dent|moisture|rejected|quarantined|zero damaged)\b/.test(
         lower
       );
     const isStock =
       /\b(shortage|variance|manifest|missing|boxes|short|discrepancy|overage|stock)\b/.test(lower);
-    const isDamage = /\b(damaged|torn|broken|crushed|dent|carton|sku|zero damaged)\b/.test(lower);
+    const isDispatch =
+      /\b(delay|late|dispatch|dispatched|truck|vehicle|eta|minutes|hours|ready for.*dispatch|inbound|outbound|hub|staged for|replenishment|cleared for loading)\b/.test(
+        lower
+      );
     const isEquip =
-      /\b(forklift|temperature|scanner|dock lock|racking|extinguisher|check|normal|degrees|equipment)\b/.test(
+      /\b(forklift|temperature|scanner|dock lock|racking|extinguisher|check|normal|degrees|equipment|seal verified)\b/.test(
         lower
       );
     const isZone = /\b(bay|zone|cold storage|aisle|dock|hub|depot|warehouse|floor)\b/.test(lower);
@@ -355,12 +370,12 @@ export function parseStructuredFieldsLocal(
 
     if (isSafety) {
       safetyClauses.push(clause);
-    } else if (isDispatch) {
-      dispatchClauses.push(clause);
-    } else if (isStock) {
-      stockClauses.push(clause);
     } else if (isDamage) {
       damageClauses.push(clause);
+    } else if (isStock) {
+      stockClauses.push(clause);
+    } else if (isDispatch) {
+      dispatchClauses.push(clause);
     } else if (isEquip) {
       equipClauses.push(clause);
     }
@@ -374,9 +389,7 @@ export function parseStructuredFieldsLocal(
     zoneClauses[0] ||
     'Main Operations Floor';
 
-  const damagedSkus =
-    cleanJoin(damageClauses, '. ') ||
-    (skuMatches.length > 0 ? `Inspect ${cleanJoin(skuMatches, ', ')}` : 'None reported');
+  const damagedSkus = cleanJoin(damageClauses, '. ') || 'None reported';
 
   const stockDiscrepancies =
     cleanJoin(stockClauses, '. ') || 'No manifest variance reported';

@@ -188,54 +188,108 @@ export const DEMO_PRESETS: DemoPreset[] = [
     mode: 'clinic',
     role: 'Doctor',
     title: 'OPD Viral Fever Consult',
-    languageHint: 'Hinglish + Clinical',
+    languageHint: 'Hinglish · Clinical Rx',
     transcript:
-      'Patient complaining of tez bukhar since two days with body ache and mild throat pain. Vitals stable, temp 101.4. Start Para 650 twice daily after food for three days, order Dengue NS1 and CBC lab test, and apply viral protocol for follow-up advice.',
+      'OPD-1042 patient complaining of tez bukhar since two days with body ache and mild throat pain. Vitals stable, temp 101.4. Start Para 650 twice daily after food for three days, order Dengue NS1 and CBC lab test, and apply viral protocol for follow-up advice.',
+  },
+  {
+    id: 'preset_clinic_doctor_gerd',
+    mode: 'clinic',
+    role: 'Doctor',
+    title: 'Gastric Acidity & Follow-Up',
+    languageHint: 'Hinglish · Outpatient Rx',
+    transcript:
+      'OPD-1088 patient reports pet dard and severe acidity since three days, no fever. Start Pan 40 for ten days and apply gastric advice.',
   },
   {
     id: 'preset_clinic_nurse',
     mode: 'clinic',
     role: 'Nurse',
     title: 'Walk-in Triage Note',
-    languageHint: 'Hinglish + Triage',
+    languageHint: 'Hinglish · Triage Intake',
     transcript:
-      'Walk-in patient with pet dard and acidity since morning, no fever. Started Pan 40 before meals, referred to Dr. Rao, apply gastric advice for diet and hydration.',
+      'OPD-1042 walk-in triage: patient with pet dard and acidity since morning, no fever, vitals BP 122/80, SpO2 99 percent. Started Pan 40 before meals, referred to Dr. Rao, apply gastric advice.',
+  },
+  {
+    id: 'preset_clinic_nurse_vitals',
+    mode: 'clinic',
+    role: 'Nurse',
+    title: 'Fever & Vitals Screening',
+    languageHint: 'Hinglish · Vitals Log',
+    transcript:
+      'OPD-1091 nursing intake: tez bukhar 101.8F since yesterday with gala kharab, pulse 94, SpO2 98 percent. Flagged for priority consult and Dengue NS1 screening.',
   },
   {
     id: 'preset_clinic_frontdesk',
     mode: 'clinic',
     role: 'Front-Desk Coordinator',
     title: 'OPD Follow-Up & Lab Check-In',
-    languageHint: 'Hinglish + Front Desk',
+    languageHint: 'Hinglish · Front Desk',
     transcript:
       'OPD-1042 follow-up check-in: patient reports no fever today, Dengue NS1 negative, CBC lab test report collected at counter, scheduled review with Dr. Rao after meals.',
+  },
+  {
+    id: 'preset_clinic_frontdesk_reg',
+    mode: 'clinic',
+    role: 'Front-Desk Coordinator',
+    title: 'New Walk-In Registration',
+    languageHint: 'English · Reception',
+    transcript:
+      'OPD-1105 new registration for Ramesh Kumar: complaining of throat pain and mild bukhar since morning, queued for triage desk and WhatsApp slip consent recorded.',
   },
   {
     id: 'preset_field_supervisor',
     mode: 'field',
     role: 'Shift Supervisor',
     title: 'Bay-04 Inbound & Hazard',
-    languageHint: 'Hinglish + Warehouse',
+    languageHint: 'Hinglish · Floor Walkthrough',
     transcript:
       'GRN-8821 walkthrough at bay char: 14 units of sku 902 arrived with torn outer cartons, maal kam hai by 6 boxes against manifest. Forklift 2 hydraulic leak spotted—mark as safety hazard and trigger safety lockout. Also gadi late hai from Bhiwandi hub by 90 minutes, add to shift handover note.',
+  },
+  {
+    id: 'preset_field_supervisor_handover',
+    mode: 'field',
+    role: 'Shift Supervisor',
+    title: 'Evening Shift Handover',
+    languageHint: 'Hinglish · Shift Closure',
+    transcript:
+      'GRN-8834 evening shift check at bay char: completed standard bay check, 2 pallets of sku 902 staged for morning dispatch, Bhiwandi hub replenishment confirmed on time.',
   },
   {
     id: 'preset_field_inspector',
     mode: 'field',
     role: 'Quality Inspector',
     title: 'Cold Storage QC Pass',
-    languageHint: 'English + Field Ops',
+    languageHint: 'English · Cold Chain QC',
     transcript:
-      'Completed standard bay check at Cold Storage Zone B, temperature log normal at 4 degrees, zero damaged SKUs, ready for evening dispatch.',
+      'GRN-8840 completed standard bay check at Cold Storage Zone B, temperature log normal at 4 degrees, zero damaged SKUs, ready for evening dispatch.',
+  },
+  {
+    id: 'preset_field_inspector_damage',
+    mode: 'field',
+    role: 'Quality Inspector',
+    title: 'Inbound Carton Damage Audit',
+    languageHint: 'Hinglish · QC Exception',
+    transcript:
+      'GRN-8821 quality audit at bay char: 8 cartons of sku 902 rejected due to moisture damage, maal kam hai by 4 boxes against packing list, quarantined in hold bay.',
   },
   {
     id: 'preset_field_dispatch',
     mode: 'field',
     role: 'Dispatch Lead',
     title: 'Outbound Fleet & Hub Delay',
-    languageHint: 'Hinglish + Dispatch',
+    languageHint: 'Hinglish · Dispatch Gate',
     transcript:
       'Vehicle MH-04-DK-4412 at bay char cleared for loading after standard bay check, zero damaged SKUs, however gadi late hai from Bhiwandi hub by 90 minutes for second trip.',
+  },
+  {
+    id: 'preset_field_dispatch_cold',
+    mode: 'field',
+    role: 'Dispatch Lead',
+    title: 'Cold Chain Manifest Release',
+    languageHint: 'English · Fleet Dispatch',
+    transcript:
+      'Vehicle KA-01-AG-7720 loaded at Cold Storage Zone B with seal verified, all manifests matched with zero shortage, dispatched on schedule to Bengaluru depot.',
   },
 ];
 
